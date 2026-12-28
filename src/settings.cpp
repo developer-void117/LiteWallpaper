@@ -58,11 +58,15 @@ Settings Settings::Load() {
     s.pauseOnBattery = json->Flag(L"pauseOnBattery", true);
     s.pauseWhenCovered = json->Flag(L"pauseWhenCovered", true);
     s.shortcut = json->Flag(L"shortcut", true);
-    if (const Json* apps = json->Find(L"pauseApps")) {
-        for (const Json& app : apps->items) {
-            if (app.type == Json::Type::String && !app.string.empty()) s.pauseApps.push_back(app.string);
+    const auto list = [&](const wchar_t* name, std::vector<std::wstring>& out) {
+        const Json* values = json->Find(name);
+        if (!values) return;
+        for (const Json& value : values->items) {
+            if (value.type == Json::Type::String && !value.string.empty()) out.push_back(value.string);
         }
-    }
+    };
+    list(L"pauseApps", s.pauseApps);
+    list(L"hidden", s.hidden);
     s.trayHintShown = json->Flag(L"trayHintShown", false);
     s.folder = json->Text(L"folder");
     // Versions before 0.2.2 picked a folder by themselves. Forget it if it was never used.
@@ -85,9 +89,13 @@ bool Settings::Save() const {
     out += std::wstring(L",\n  \"pauseOnBattery\": ") + flag(pauseOnBattery);
     out += std::wstring(L",\n  \"pauseWhenCovered\": ") + flag(pauseWhenCovered);
     out += std::wstring(L",\n  \"shortcut\": ") + flag(shortcut);
-    out += L",\n  \"pauseApps\": [";
-    for (size_t i = 0; i < pauseApps.size(); ++i) out += (i ? L", " : L"") + JsonQuote(pauseApps[i]);
-    out += L"]";
+    const auto list = [&](const wchar_t* name, const std::vector<std::wstring>& values) {
+        out += std::wstring(L",\n  \"") + name + L"\": [";
+        for (size_t i = 0; i < values.size(); ++i) out += (i ? L", " : L"") + JsonQuote(values[i]);
+        out += L"]";
+    };
+    list(L"pauseApps", pauseApps);
+    list(L"hidden", hidden);
     out += std::wstring(L",\n  \"trayHintShown\": ") + flag(trayHintShown);
     out += L",\n  \"folder\": " + JsonQuote(folder) + L"\n}\n";
 

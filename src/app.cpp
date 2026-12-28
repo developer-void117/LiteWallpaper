@@ -607,6 +607,7 @@ void App::Apply(const std::wstring& path) {
     } else {
         settings_.perMonitor[target_] = path;
     }
+    std::erase_if(settings_.hidden, [&](const std::wstring& h) { return SamePath(h, path); });
     userPaused_ = false;
     Sync();
 }
@@ -622,6 +623,25 @@ void App::RemoveWallpaper() {
     lastGood_ = settings_;
     settings_.Save();
     Sync();
+}
+
+bool App::IsHidden(const std::wstring& path) const {
+    return std::any_of(settings_.hidden.begin(), settings_.hidden.end(),
+                       [&](const std::wstring& h) { return SamePath(h, path); });
+}
+
+void App::HideVideo(const std::wstring& path) {
+    if (!IsHidden(path)) settings_.hidden.push_back(path);
+    lastGood_.hidden = settings_.hidden;
+    settings_.Save();
+    Report(L"Removed from the list. The file was not deleted. You can bring it back in Settings.", true);
+}
+
+void App::ShowHidden() {
+    settings_.hidden.clear();
+    lastGood_.hidden.clear();
+    settings_.Save();
+    Changed();
 }
 
 void App::SetFit(Fit fit) {

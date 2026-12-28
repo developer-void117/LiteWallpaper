@@ -16,6 +16,7 @@ struct Settings {
     bool pauseWhenCovered = true;  // Only changeable in the file.
     bool shortcut = true;          // Ctrl + Alt + P pauses and resumes.
     std::vector<std::wstring> pauseApps;  // Exe names. The video pauses while one has a window open.
+    std::vector<std::wstring> hidden;     // Videos in the folder that the user does not want listed.
     bool trayHintShown = false;
     std::wstring folder;           // Empty until the user selects one.
 

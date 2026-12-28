@@ -36,7 +36,8 @@ constexpr float kPad = 24;
 constexpr float kButton = 36;
 constexpr float kGap = 8;
 constexpr float kHeroMin = 270;
-constexpr float kHeroMax = 430;
+constexpr float kHeroMax = 430;    // With several rows of cards below it.
+constexpr float kCorner = 30;
 constexpr float kCardGap = 16;
 constexpr float kCardMin = 220;
 constexpr UINT_PTR kAnimate = 1;
@@ -55,6 +56,7 @@ constexpr wchar_t kIconExit[] = L"\uE7E8";
 constexpr wchar_t kIconPlay[] = L"\uE768";
 constexpr wchar_t kIconPause[] = L"\uE769";
 constexpr wchar_t kIconRemove[] = L"\uE74D";
+constexpr wchar_t kIconClose[] = L"\uE711";
 constexpr wchar_t kIconAdd[] = L"\uE710";
 constexpr wchar_t kIconFolder[] = L"\uE838";
 constexpr wchar_t kIconUpdate[] = L"\uE895";
@@ -165,7 +167,7 @@ bool MainWindow::Create() {
         return false;
     }
     const auto format = [&](float size, DWRITE_FONT_WEIGHT weight, ComPtr<IDWriteTextFormat>& out,
-                            const wchar_t* font = L"Segoe UI") {
+                            const wchar_t* font) {
         if (!Ok(dwrite_->CreateTextFormat(font, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
                                           DWRITE_FONT_STRETCH_NORMAL, size, L"", &out),
                 L"CreateTextFormat")) {
@@ -183,13 +185,16 @@ bool MainWindow::Create() {
     // Windows 11 has Segoe Fluent Icons; Windows 10 has the same symbols in MDL2 Assets.
     ComPtr<IDWriteFontCollection> fonts;
     UINT32 fontIndex = 0;
-    BOOL fluent = FALSE;
+    BOOL fluent = FALSE, variable = FALSE;
     if (SUCCEEDED(dwrite_->GetSystemFontCollection(&fonts))) {
         fonts->FindFamilyName(L"Segoe Fluent Icons", &fontIndex, &fluent);
+        fonts->FindFamilyName(L"Segoe UI Variable Display", &fontIndex, &variable);
     }
+    const wchar_t* large = variable ? L"Segoe UI Variable Display" : L"Segoe UI";
+    const wchar_t* text = variable ? L"Segoe UI Variable Text" : L"Segoe UI";
     const wchar_t* icons = fluent ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
-    if (!format(30, DWRITE_FONT_WEIGHT_BOLD, display_) || !format(24, DWRITE_FONT_WEIGHT_SEMI_BOLD, title_) || !format(16, DWRITE_FONT_WEIGHT_SEMI_BOLD, heading_) ||
-        !format(14, DWRITE_FONT_WEIGHT_NORMAL, body_) || !format(12, DWRITE_FONT_WEIGHT_NORMAL, small_) ||
+    if (!format(30, DWRITE_FONT_WEIGHT_BOLD, display_, large) || !format(24, DWRITE_FONT_WEIGHT_SEMI_BOLD, title_, large) || !format(16, DWRITE_FONT_WEIGHT_SEMI_BOLD, heading_, large) ||
+        !format(14, DWRITE_FONT_WEIGHT_NORMAL, body_, text) || !format(12, DWRITE_FONT_WEIGHT_NORMAL, small_, text) ||
         !format(16, DWRITE_FONT_WEIGHT_NORMAL, icon_, icons) || !format(26, DWRITE_FONT_WEIGHT_NORMAL, bigIcon_, icons)) {
         return false;
     }
@@ -417,9 +422,33 @@ void MainWindow::LayOut() {
 void MainWindow::LayOutWallpapers() {
     const D2D1_SIZE_F size = Size();
     const float left = kSidebar + kPad, right = size.width - kPad;
-    hero_ = {left, 16, right, 16 + std::clamp(size.height * 0.48f, kHeroMin, kHeroMax)};
-
     const std::wstring current = Current();
+
+    // Cards: videos in use from elsewhere first, then the folder.
+    std::vector<std::wstring> all;
+    for (const Monitor& m : app_.Monitors()) {
+        const std::wstring path = app_.Config().VideoFor(m.id);
+        const auto same = [&](const std::wstring& other) { return SamePath(other, path); };
+        if (!path.empty() && (std::none_of(files_.begin(), files_.end(), same) || app_.IsHidden(path)) &&
+            std::none_of(all.begin(), all.end(), same) && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            all.push_back(path);
+        }
+    }
+    std::copy_if(files_.begin(), files_.end(), std::back_inserter(all),
+                 [&](const std::wstring& file) { return !app_.IsHidden(file); });
+    const float area = right - left;
+    const int columns = std::max(1, static_cast<int>((area + kCardGap) / (kCardMin + kCardGap)));
+    const float cardWidth = (area - kCardGap * (columns - 1)) / columns;
+    const float cardHeight = cardWidth * 5 / 8;
+    const int rows = (static_cast<int>(all.size()) + columns - 1) / columns;
+
+    // With one row of cards, the preview takes all the space above it.
+    float height = std::clamp(size.height * 0.48f, kHeroMin, kHeroMax);
+    if (rows <= 1) {
+        const float below = 18 + kButton + 4 + 12 + cardHeight + 20 + (app_.Notice().empty() ? 0 : kNotice + 16);
+        height = std::max(kHeroMin, std::min(area * 9 / 16, size.height - 16 - below));
+    }
+    hero_ = {left, 16, right, 16 + height};
     if (app_.HasWallpaper()) {
         Control pause{Action::Pause, Look::Glass, {}, app_.UserPaused() ? L"Resume" : L"Pause",
                       app_.UserPaused() ? kIconPlay : kIconPause};
@@ -456,22 +485,6 @@ void MainWindow::LayOutWallpapers() {
     grid_ = {kSidebar, bar + kButton + 4, size.width, size.height};
     if (!app_.Notice().empty()) grid_.bottom -= kNotice + 16;
 
-    // Cards: videos in use from elsewhere first, then the folder.
-    std::vector<std::wstring> all;
-    for (const Monitor& m : app_.Monitors()) {
-        const std::wstring path = app_.Config().VideoFor(m.id);
-        const auto same = [&](const std::wstring& other) { return SamePath(other, path); };
-        if (!path.empty() && std::none_of(files_.begin(), files_.end(), same) &&
-            std::none_of(all.begin(), all.end(), same) && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            all.push_back(path);
-        }
-    }
-    all.insert(all.end(), files_.begin(), files_.end());
-    const float area = right - left;
-    const int columns = std::max(1, static_cast<int>((area + kCardGap) / (kCardMin + kCardGap)));
-    const float cardWidth = (area - kCardGap * (columns - 1)) / columns;
-    const float cardHeight = cardWidth * 5 / 8;
-    const int rows = (static_cast<int>(all.size()) + columns - 1) / columns;
     contentHeight_ = rows * (cardHeight + kCardGap) + 12;
     scroll_ = std::clamp(scroll_, 0.0f, std::max(0.0f, contentHeight_ - (grid_.bottom - grid_.top)));
     bool missing = false;
@@ -479,7 +492,15 @@ void MainWindow::LayOutWallpapers() {
         const float x = left + static_cast<int>(i % columns) * (cardWidth + kCardGap);
         const float y = grid_.top + 12 + static_cast<int>(i / columns) * (cardHeight + kCardGap) - scroll_;
         Add({Action::Card, Look::Card, {x, y, x + cardWidth, y + cardHeight}, all[i], L"", i, app_.IsActive(all[i])});
+        if (!app_.IsActive(all[i]) && !app_.Config().folder.empty()) {
+            Add({Action::Hide, Look::Corner, {x + cardWidth - kCorner - 10, y + 10, x + cardWidth - 10, y + 10 + kCorner},
+                 all[i], kIconClose, i});
+        }
         missing |= !thumbnails_.contains(all[i]);
+    }
+    if (const int last = static_cast<int>(all.size()) % columns; last != 0) {  // Fills the row.
+        const float x = left + last * (cardWidth + kCardGap), y = grid_.top + 12 + (rows - 1) * (cardHeight + kCardGap) - scroll_;
+        Add({Action::Choose, Look::Tile, {x, y, x + cardWidth, y + cardHeight}, L"Add a wallpaper", kIconAdd, 1});
     }
     // Loaded once per wallpaper. Asked for again as long as nothing has come back.
     const auto large = large_.find(current);
@@ -535,9 +556,12 @@ void MainWindow::LayOutSettings() {
         row(kIconFolder, L"Wallpaper folder", L"No folder selected",
             {{Action::ChangeFolder, Look::Button, {}, L"Select folder"}});
     } else {
-        row(kIconFolder, L"Wallpaper folder", app_.Config().folder,
-            {{Action::OpenFolder, Look::Button, {}, L"Open"},
-             {Action::ChangeFolder, Look::Button, {}, L"Change\u2026"}});
+        std::vector<Control> items{{Action::OpenFolder, Look::Button, {}, L"Open"},
+                                   {Action::ChangeFolder, Look::Button, {}, L"Change\u2026"}};
+        if (const size_t hidden = app_.Config().hidden.size()) {
+            items.insert(items.begin(), {Action::ShowHidden, Look::Button, {}, L"Show " + std::to_wstring(hidden) + L" hidden"});
+        }
+        row(kIconFolder, L"Wallpaper folder", app_.Config().folder, std::move(items));
     }
     Control update{Action::Update, Look::Primary, {}, app_.UpdateBusy() ? L"Working\u2026" : L"Check for updates"};
     update.enabled = !app_.UpdateBusy();
@@ -597,7 +621,7 @@ bool MainWindow::CreateTarget() {
     };
     // The app icon, at the exact pixel size it is drawn.
     const auto logo = [&] {
-        const int pixels = MulDiv(30, static_cast<int>(GetDpiForWindow(window_)), 96);
+        const int pixels = MulDiv(36, static_cast<int>(GetDpiForWindow(window_)), 96);
         HICON icon = nullptr;
         ComPtr<IWICImagingFactory> wic;
         ComPtr<IWICBitmap> source;
@@ -613,7 +637,12 @@ bool MainWindow::CreateTarget() {
     if (target_) return brushes();
     const bool ok = CreateDevices() &&
            Ok(target_->CreateSolidColorBrush(theme_.text, &brush_), L"CreateSolidColorBrush") &&
-                    brushes() && light();
+                    brushes() && light() &&
+           Ok(d2d_->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                                  D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND, 10,
+                                                                  D2D1_DASH_STYLE_DASH),
+                                      nullptr, 0, &dashes_),
+              L"CreateStrokeStyle");
     if (ok) logo();
     return ok;
 }
@@ -743,6 +772,17 @@ void MainWindow::Glow(const D2D1_RECT_F& r, float radius, float strength) {
     }
 }
 
+// A soft shadow just below a shape, so it seems to float.
+void MainWindow::Shadow(const D2D1_RECT_F& r, float radius, float strength) {
+    for (int i = 5; i >= 1; --i) {
+        const float step = static_cast<float>(i) * 1.8f;
+        D2D1_RECT_F s = Grow(r, step);
+        s.top += 5;
+        s.bottom += 5;
+        Fill(s, radius + step, D2D1::ColorF(0x05060A, strength / 5));
+    }
+}
+
 // The highlight that slides between the options of one setting.
 void MainWindow::DrawSlider(Action action) {
     D2D1_RECT_F all{};
@@ -830,7 +870,18 @@ void MainWindow::Animate() {
         const Control& c = controls_[i];
         const int id = static_cast<int>(c.action) * 1000 + static_cast<int>(c.index);
         float value = Lit(i);
-        approach(value, hot_ == static_cast<int>(i) && c.enabled ? 1.0f : 0.0f, 0.14f);
+        const bool button = hot_ == static_cast<int>(i) + 1 && c.look == Look::Card &&
+                            i + 1 < controls_.size() && controls_[i + 1].look == Look::Corner;
+        approach(value, (hot_ == static_cast<int>(i) || button) && c.enabled ? 1.0f : 0.0f, 0.14f);
+        if (c.look == Look::Nav && c.on) {
+            const float pull = nav_ < 0 ? 1 : 1 - std::exp(-elapsed * 16);
+            nav_ = Mix(nav_, c.rect.top, pull);
+            if (std::abs(nav_ - c.rect.top) < 0.3f) {
+                nav_ = c.rect.top;
+            } else {
+                moving = true;
+            }
+        }
         if (value > 0) lit[id] = value;
         if (c.look == Look::Toggle) {
             approach(switched_.try_emplace(id, c.on ? 1.0f : 0.0f).first->second, c.on ? 1.0f : 0.0f, 0.16f);
@@ -886,7 +937,10 @@ void MainWindow::FillAccent(const D2D1_RECT_F& r, float radius, float opacity) {
 
 void MainWindow::DrawCard(const Control& c, float lit) {
     lit = Ease(lit);
-    const D2D1_RECT_F r = Grow(c.rect, 2 * lit);
+    D2D1_RECT_F r = Grow(c.rect, 2 * lit);
+    r.top -= 3 * lit;  // Lifts a little towards the pointer.
+    r.bottom -= 3 * lit;
+    Shadow(r, 14, 0.22f + 0.20f * lit);
     if (c.on || lit > 0) Glow(r, 14, c.on ? 1 : lit * 0.8f);
     Fill(r, 14, theme_.card);
     ID2D1Bitmap* bitmap = Bitmap(c.text);
@@ -929,11 +983,28 @@ void MainWindow::DrawControl(size_t index) {
         case Look::Card:
             DrawCard(c, lit);
             break;
+        case Look::Corner: {
+            // Always there, but clearer when the pointer or the keyboard is on the card.
+            const bool focused = showFocus_ && focus_ == static_cast<int>(index);
+            const float show = focused ? 1.0f : Mix(0.6f, 1.0f, std::max(lit, index ? Lit(index - 1) : 0.0f));
+            Fill(c.rect, kCorner / 2, Fade(Mix(D2D1::ColorF(0x12141B, 0.72f), D2D1::ColorF(0xD8475A, 0.95f), lit), show));
+            Outline(c.rect, kCorner / 2, D2D1::ColorF(0xFFFFFF, 0.30f * show), 1);
+            Text(c.icon, icon_.Get(), c.rect, D2D1::ColorF(0xFFFFFF, show), DWRITE_TEXT_ALIGNMENT_CENTER);
+            break;
+        }
+        case Look::Tile: {
+            Fill(c.rect, 14, Fade(Mix(theme_.card, theme_.hover, lit), 0.55f));
+            brush_->SetColor(Mix(Fade(theme_.muted, 0.45f), theme_.accent, lit));
+            target_->DrawRoundedRectangle({Grow(c.rect, -1), 13, 13}, brush_.Get(), 1.5f, dashes_.Get());
+            const float x = (c.rect.left + c.rect.right) / 2;
+            const D2D1_RECT_F round{x - 21, mid - 34, x + 21, mid + 8};
+            FillAccent(round, 21, 0.25f + 0.75f * lit);
+            Text(c.icon, icon_.Get(), round, Mix(theme_.accent, theme_.onAccent, lit), DWRITE_TEXT_ALIGNMENT_CENTER);
+            Text(c.text, body_.Get(), {c.rect.left, mid + 16, c.rect.right, mid + 36}, theme_.text,
+                 DWRITE_TEXT_ALIGNMENT_CENTER);
+            break;
+        }
         case Look::Nav:
-            if (c.on) {
-                FillAccent(c.rect, 10, 0.20f);
-                FillAccent({c.rect.left, mid - 10, c.rect.left + 4, mid + 10}, 2, 1);
-            }
             if (lit > 0) Fill(c.rect, 10, Fade(theme_.hover, lit * (c.on ? 0.4f : 0.9f)));
             Text(c.icon, icon_.Get(), {c.rect.left + 16, c.rect.top, c.rect.left + 40, c.rect.bottom},
                  c.on ? theme_.accent : Mix(theme_.muted, theme_.text, lit));
@@ -980,7 +1051,7 @@ void MainWindow::DrawControl(size_t index) {
                  *c.icon ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_CENTER);
         }
     }
-    if (showFocus_ && focus_ == static_cast<int>(index)) Outline(Grow(c.rect, 3), c.look == Look::Card || c.look == Look::Nav ? 16.0f : kPill + 3, theme_.text, 2);
+    if (showFocus_ && focus_ == static_cast<int>(index)) Outline(Grow(c.rect, 3), c.look == Look::Card || c.look == Look::Tile || c.look == Look::Nav ? 16.0f : kPill + 3, theme_.text, 2);
 }
 
 // Drifting circles of light for the preview when there is no wallpaper yet.
@@ -1004,6 +1075,7 @@ void MainWindow::PaintOrbs() {
 void MainWindow::PaintHero() {
     const float left = hero_.left + 28, right = hero_.right - 28, middle = (hero_.top + hero_.bottom) / 2, t = Ease(fade_);
     const bool active = !shown_.empty();
+    Shadow(hero_, 18, 0.34f);
     Glow(hero_, 18, 0.45f);
     ID2D1Bitmap* before = previous_.empty() ? nullptr : Preview(previous_);
     ID2D1Bitmap* bitmap = active ? Preview(shown_) : nullptr;
@@ -1072,7 +1144,7 @@ void MainWindow::PaintWallpapers() {
     target_->PushAxisAlignedClip(grid_, D2D1_ANTIALIAS_MODE_ALIASED);
     for (size_t i = 0; i < controls_.size(); ++i) {
         const Control& c = controls_[i];
-        if (c.look == Look::Card && c.rect.bottom >= grid_.top && c.rect.top <= grid_.bottom) DrawControl(i);
+        if (InGrid(c.look) && c.rect.bottom >= grid_.top && c.rect.top <= grid_.bottom) DrawControl(i);
     }
     const float view = grid_.bottom - grid_.top;
     if (count == 0) {
@@ -1096,9 +1168,11 @@ void MainWindow::PaintWallpapers() {
 
 void MainWindow::PaintSettings() {
     Text(L"Settings", title_.Get(), {kSidebar + kPad, 20, Size().width - kPad, 60}, theme_.text);
-    for (const Row& row : rows_) {
-        Fill(row.rect, 14, theme_.card);
-        Outline(row.rect, 14, theme_.border, 1);
+    for (size_t i = 0; i < rows_.size(); ++i) {
+        const Row& row = rows_[i];
+        const bool hot = hotRow_ == static_cast<int>(i);
+        Fill(row.rect, 14, hot ? Mix(theme_.card, theme_.hover, 0.6f) : theme_.card);
+        Outline(row.rect, 14, hot ? Fade(theme_.accent, 0.45f) : theme_.border, 1);
         float limit = row.rect.right - 16;
         for (const Control& c : controls_) {
             if (c.rect.top > row.rect.top && c.rect.bottom < row.rect.bottom && c.rect.left > row.rect.left) {
@@ -1116,6 +1190,20 @@ void MainWindow::PaintSettings() {
     DrawSlider(Action::Power);
 }
 
+// On the Settings page the big preview is out of view, so the sidebar shows a small one.
+void MainWindow::PaintNowPlaying() {
+    ID2D1Bitmap* bitmap = shown_.empty() ? nullptr : Bitmap(shown_);
+    if (!bitmap) return;
+    const float t = Ease(enter_), bottom = Size().height - 100;
+    const D2D1_RECT_F picture{16, bottom - 128, kSidebar - 16, bottom - 128 + (kSidebar - 32) * 9 / 16};
+    Shadow(picture, 12, 0.30f * t);
+    Picture(bitmap, picture, 12, 1, t);
+    Outline(picture, 12, D2D1::ColorF(0xFFFFFF, 0.18f * t), 1);
+    brush_->SetColor(Fade(app_.Playing() ? Rgb(0x5BE49B) : Rgb(0xFFC66B), t));
+    target_->FillEllipse({{24, bottom - 18}, 4, 4}, brush_.Get());
+    Text(app_.Status(), small_.Get(), {36, bottom - 28, kSidebar - 12, bottom - 8}, Fade(theme_.muted, t));
+}
+
 void MainWindow::Paint() {
     PAINTSTRUCT ps;
     BeginPaint(window_, &ps);
@@ -1126,9 +1214,9 @@ void MainWindow::Paint() {
         target_.Swap(frame);  // Everything drawn below goes to this frame.
         Move(0);
         PaintBackdrop();
-        const D2D1_RECT_F logo{20, 20, 50, 50};
+        const D2D1_RECT_F logo{18, 18, 54, 54};
         if (logo_) target_->DrawBitmap(logo_.Get(), logo);
-        Text(L"LiteWallpaper", heading_.Get(), {60, 20, kSidebar - 8, 50}, theme_.text);
+        Text(L"LiteWallpaper", heading_.Get(), {64, 18, kSidebar - 8, 54}, theme_.text);
         Text(L"Version " APP_VERSION, small_.Get(), {26, size.height - 38, kSidebar - 8, size.height - 16},
              theme_.muted);
 
@@ -1141,7 +1229,7 @@ void MainWindow::Paint() {
         }
         for (size_t i = 0; i < controls_.size(); ++i) {
             const Control& c = controls_[i];
-            if (c.look != Look::Card && c.look != Look::Nav && c.action != Action::Dismiss) DrawControl(i);
+            if (!InGrid(c.look) && c.look != Look::Nav && c.action != Action::Dismiss) DrawControl(i);
         }
         Move(0);
         if (!app_.Notice().empty()) {
@@ -1153,6 +1241,12 @@ void MainWindow::Paint() {
             }
             Text(app_.Notice(), body_.Get(), {bar.left + 16, bar.top, limit, bar.bottom}, theme_.text);
         }
+        if (nav_ >= 0) {
+            FillAccent({12, nav_, kSidebar - 12, nav_ + 40}, 10, 0.24f);
+            Outline({12, nav_, kSidebar - 12, nav_ + 40}, 10, Fade(theme_.accent, 0.28f), 1);
+            FillAccent({12, nav_ + 10, 16, nav_ + 30}, 2, 1);
+        }
+        if (page_ == Page::Settings) PaintNowPlaying();
         for (size_t i = 0; i < controls_.size(); ++i) {
             if (controls_[i].look == Look::Nav || controls_[i].action == Action::Dismiss) DrawControl(i);
         }
@@ -1219,7 +1313,9 @@ std::vector<AccessibleItem> MainWindow::AccessibleItems() const {
         AccessibleItem item;
         item.id = static_cast<int>(c.action) * 1000 + static_cast<int>(c.index);
         item.kind = c.look == Look::Toggle ? AccessibleItem::Kind::Toggle : AccessibleItem::Kind::Button;
-        item.name = c.look == Look::Card ? FileName(c.text) : c.text;
+        item.name = c.look == Look::Card     ? FileName(c.text)
+                    : c.look == Look::Corner ? L"Remove " + FileName(c.text) + L" from the list"
+                                             : c.text;
         for (const Row& row : rows_) {
             if (c.rect.top > row.rect.top && c.rect.bottom < row.rect.bottom && c.rect.left > row.rect.left) {
                 item.name = row.title + (c.text.empty() ? L"" : L": " + c.text) + L". " + row.detail;
@@ -1231,7 +1327,7 @@ std::vector<AccessibleItem> MainWindow::AccessibleItems() const {
         item.enabled = c.enabled;
         item.focused = focus_ == static_cast<int>(i);
         item.on = c.on;
-        item.offscreen = c.look == Look::Card && (c.rect.bottom <= grid_.top || c.rect.top >= grid_.bottom);
+        item.offscreen = InGrid(c.look) && (c.rect.bottom <= grid_.top || c.rect.top >= grid_.bottom);
         items.push_back(std::move(item));
     }
     return items;
@@ -1254,9 +1350,9 @@ void MainWindow::AccessibleFocus(int id) {
 int MainWindow::HitTest(LPARAM position) const {
     const float scale = 96.0f / GetDpiForWindow(window_);
     const float x = GET_X_LPARAM(position) * scale, y = GET_Y_LPARAM(position) * scale;
-    for (size_t i = 0; i < controls_.size(); ++i) {
+    for (size_t i = controls_.size(); i-- > 0;) {  // Backwards: a button on a card comes after the card.
         const Control& c = controls_[i];
-        if (c.look == Look::Card && !Contains(grid_, x, y)) continue;
+        if (InGrid(c.look) && !Contains(grid_, x, y)) continue;
         if (Contains(c.rect, x, y)) return static_cast<int>(i);
     }
     return -1;
@@ -1281,6 +1377,8 @@ void MainWindow::Invoke(size_t index) {
             return Refresh();
         case Action::Pause: return app_.TogglePause();
         case Action::Remove: return app_.RemoveWallpaper();
+        case Action::Hide: return app_.HideVideo(c.text);
+        case Action::ShowHidden: return app_.ShowHidden();
         case Action::Fit: return app_.SetFit(static_cast<::Fit>(c.index));
         case Action::Target: return app_.SetTarget(c.index ? app_.Monitors()[c.index - 1].id : std::wstring{});
         case Action::Choose: return app_.ChooseVideo();
@@ -1319,7 +1417,7 @@ void MainWindow::SetFocusTo(int index) {
     showFocus_ = true;
     accessibility_.FocusMoved(static_cast<int>(controls_[index].action) * 1000 +
                               static_cast<int>(controls_[index].index));
-    if (controls_[index].look == Look::Card) {
+    if (InGrid(controls_[index].look)) {
         const D2D1_RECT_F r = controls_[index].rect;
         if (r.top < grid_.top + 4) ScrollTo(scroll_ - (grid_.top + 4 - r.top));
         if (r.bottom > grid_.bottom - 4) ScrollTo(scroll_ + r.bottom - grid_.bottom + 4);
@@ -1371,6 +1469,14 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             const int hot = HitTest(lParam);
             const float scale = 96.0f / GetDpiForWindow(window_);
             cursor_ = {GET_X_LPARAM(lParam) * scale, GET_Y_LPARAM(lParam) * scale};
+            int row = -1;
+            for (size_t i = 0; page_ == Page::Settings && i < rows_.size(); ++i) {
+                if (Contains(rows_[i].rect, cursor_.x, cursor_.y)) row = static_cast<int>(i);
+            }
+            if (row != hotRow_) {
+                hotRow_ = row;
+                InvalidateRect(window_, nullptr, FALSE);
+            }
             if (hot != hot_ || (motion_ && page_ == Page::Wallpapers && (Contains(hero_, cursor_.x, cursor_.y) || spot_ > 0))) {
                 hot_ = hot;
                 StartAnimation();
@@ -1379,7 +1485,7 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         case WM_MOUSELEAVE:
             tracking_ = false;
-            hot_ = -1;
+            hot_ = hotRow_ = -1;
             StartAnimation();
             return 0;
         case WM_LBUTTONDOWN:
@@ -1409,6 +1515,12 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     if (focus_ >= 0) Invoke(static_cast<size_t>(focus_));
                     return 0;
                 case VK_F5: ScanFolder(); return 0;
+                case VK_DELETE:  // On a card, the same as its button.
+                    if (focus_ >= 0 && focus_ + 1 < static_cast<int>(controls_.size()) &&
+                        controls_[focus_].look == Look::Card && controls_[focus_ + 1].look == Look::Corner) {
+                        Invoke(static_cast<size_t>(focus_) + 1);
+                    }
+                    return 0;
             }
             break;
         case WM_TIMER:

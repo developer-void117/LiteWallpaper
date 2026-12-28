@@ -10,6 +10,7 @@ Open the file and choose **Install**. That adds a Desktop and Start menu shortcu
 
 - **Set a wallpaper:** click one in the window, drop an MP4 onto it, or use **Select wallpaper**. Your desktop is not touched until you do.
 - **Your videos:** choose **Select folder** to list all the H.264 MP4 files in a folder and its subfolders. None is selected by default. Files are only read, never changed.
+- **Tidy the list:** the X on a card removes that video from the list. The file is not deleted, and **Settings > Wallpaper folder** can show it again.
 - **Go back to your normal wallpaper:** click **Remove**.
 - **Pause or resume from anywhere:** press **Ctrl + Alt + P**. You can turn this off in **Settings**.
 - **Close:** closing the window keeps the wallpaper playing. **Exit app**, or **Exit** in the tray menu, stops everything.

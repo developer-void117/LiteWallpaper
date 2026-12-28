@@ -46,6 +46,10 @@ public:
 
     void Apply(const std::wstring& path);
     void RemoveWallpaper();
+    // Takes a video off the list in the window. The file itself is never touched.
+    void HideVideo(const std::wstring& path);
+    void ShowHidden();
+    bool IsHidden(const std::wstring& path) const;
     void SetFit(Fit fit);
     void TogglePause();
     void SetPower(Power power);

@@ -37,10 +37,11 @@ public:
 private:
     enum class Action {
         ShowWallpapers, ShowSettings, Exit, Pause, Remove, Fit, Target, Choose, OpenFolder, ChangeFolder, Card,
-        Startup, Power, Battery, Shortcut, PauseApps, Update, Dismiss,
+        Startup, Power, Battery, Shortcut, PauseApps, Update, Dismiss, Hide, ShowHidden,
     };
-    enum class Look { Nav, Button, Primary, Glass, Segment, Toggle, Card };
+    enum class Look { Nav, Button, Primary, Glass, Segment, Toggle, Card, Corner, Tile };  // Corner: the button on a card.
     enum class Page { Wallpapers, Settings };
+    static bool InGrid(Look look) { return look == Look::Card || look == Look::Corner || look == Look::Tile; }
     struct Control {
         Action action;
         Look look;
@@ -77,6 +78,8 @@ private:
     void PaintWallpapers();
     void PaintSettings();
     void PaintHero();
+    void PaintNowPlaying();
+    void Shadow(const D2D1_RECT_F& rect, float radius, float strength);
     float Chip(float x, float y, const std::wstring& text, const D2D1_COLOR_F* dot = nullptr);
     void UpdateUsage();
     ID2D1Bitmap* Bitmap(const std::wstring& path);
@@ -124,6 +127,7 @@ private:
     SIZE surfaceSize_{};
     int failures_ = 0;        // In a row. Stops trying after a few.
     D2D1_POINT_2F origin_{};  // Where the window starts in the surface's texture.
+    ComPtr<ID2D1StrokeStyle> dashes_;
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1LinearGradientBrush> accent_, shade_, shadeUp_;
     ComPtr<ID2D1RadialGradientBrush> spotlight_;
@@ -168,6 +172,8 @@ private:
     std::map<Action, Slider> sliders_;
     std::wstring shown_, previous_;  // Pictures the preview fades between.
     float fade_ = 1;
+    float nav_ = -1;           // Top of the highlight that slides between the pages.
+    int hotRow_ = -1;          // The setting under the pointer.
     float enter_ = 1;  // Progress of the page sliding in.
     bool animating_ = false;
     bool motion_ = true;
