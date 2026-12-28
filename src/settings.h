@@ -2,12 +2,15 @@
 #include <map>
 #include <string>
 
+#include "optimizer.h"
+
 enum class Fit { Fill, Fit, Stretch };
 
 struct Settings {
     std::wstring video;                              // Shown on every monitor without its own entry.
     std::map<std::wstring, std::wstring> perMonitor;  // Monitor id -> video.
     Fit fit = Fit::Fill;
+    Power power = Power::Balanced;
     bool pauseOnBattery = true;
     bool pauseWhenCovered = true;  // Only changeable in the file.
     bool trayHintShown = false;

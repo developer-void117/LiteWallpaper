@@ -17,31 +17,43 @@ Open the file and choose **Install**. That adds a Desktop and Start menu shortcu
 
 The video pauses when a maximized or fullscreen window covers it, when the PC is locked or asleep, when the display is off, and on battery (this one can be turned off). After a minute out of sight, its memory is freed too.
 
-Videos loop without a gap: the decoder gets one endless stream instead of restarting. The window takes its colors from your wallpaper and works with a keyboard and screen readers.
+Videos loop without a gap. The window takes its colors from your wallpaper and works with a keyboard and screen readers.
+
+## Power use
+
+A video with more pixels than your monitor wastes power, so the app makes a copy that fits, once, and plays that. Your own file is only read. Choose in **Settings > Power use**:
+
+- **Original:** plays the file as it is.
+- **Balanced** (default): makes a copy if the video is larger than your monitor.
+- **Lowest:** also limits videos to about 30 fps.
+
+A 12-second 4K clip took about 4 seconds to convert. Copies are kept in `%LOCALAPPDATA%\LiteWallpaper\optimized`, up to about 1 GB in total, and the oldest are deleted first. Very long videos are played as they are.
 
 ## Measured usage
 
-Ryzen 7 7800X3D, RTX 4070 Ti SUPER, Windows 11 build 26300, 2560x1440 monitor, app window closed. Samples of 10 to 14 seconds.
+Ryzen 7 7800X3D, RTX 4070 Ti SUPER, Windows 11 build 26300, 2560x1440 monitor, app window closed. CPU is from exact processor cycles over 5 seconds, as a share of all cores.
 
-| Video (H.264) | CPU, all cores | RAM (working set) | GPU video decoder | GPU memory |
+| Video (H.264) | CPU | RAM (working set) | GPU video decoder | GPU memory |
 |---|---|---|---|---|
-| 1080p, 30 fps | 0.5% | 93 MB | 4% | 79 MB |
-| 1440p, 60 fps | 0.9% | 121 MB | 16% | 134 MB |
-| 4K, 60 fps | 0.9% | 161 MB | 35% | 275 MB |
-| Covered for a minute | about 0% | 42 to 55 MB | 0% | 0 MB |
+| 4K, 60 fps, version 0.3.0 | 0.9% | 170 MB | 38% | 275 MB |
+| 4K, 60 fps, Balanced | 0.2% | 82 MB | 19% | 90 MB |
+| 4K, 60 fps, Lowest | 0.1% | 81 MB | 11% | 90 MB |
+| 1440p, 60 fps, Balanced | 0.2% | 103 MB | 18% | 106 MB |
+| 1080p, 30 fps, Balanced | 0.1% | 110 MB | 5% | 62 MB |
 
-This does not include the work Windows' own compositor does to show the frames. A 4K video on a smaller monitor costs more and looks about the same, so prefer one that matches your monitor.
+With the 4K video, the whole graphics card drew about 31 W in 0.3.0 and 22 W with Balanced, against 16 W with no test running. This does not include the CPU work Windows' own compositor does to show the frames.
 
 ## Not tested
 
 - More than one monitor, mixed scaling, and plugging monitors in or out
 - Running on battery, sleep, and the display turning off
 - A real Explorer restart, lock or graphics driver reset (only simulated)
+- AMD and Intel graphics cards
 - The older desktop layout used before Windows 11 24H2
-- Playing for many hours (tested for 10 minutes, about 600 loops)
+- Playing for many hours (tested for 5 minutes, about 300 loops)
 
 ## Build
 
 Needs Visual Studio 2022 Build Tools with the C++ x64 tools, a Windows 11 SDK and CMake. Run `build.cmd`, which creates `build\LiteWallpaper.exe`. Options: `--portable` skips the install question, `--background` starts without the window, `--exit` closes a running copy.
 
-Settings, thumbnails (up to 20 MB) and a small log are in `%LOCALAPPDATA%\LiteWallpaper`. `python tools/make_icon.py` redraws the icon.
+Settings, thumbnails (up to 20 MB), the smaller copies and a small log are in `%LOCALAPPDATA%\LiteWallpaper`. `python tools/make_icon.py` redraws the icon.

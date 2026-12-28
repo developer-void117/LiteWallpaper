@@ -3,6 +3,7 @@
 #include <shlobj.h>
 
 #include "log.h"
+#include "optimizer.h"
 #include "settings.h"
 #include "util.h"
 
@@ -108,6 +109,7 @@ void Uninstall() {
     if (const fs::path data = DataDir(); !data.empty()) {
         std::error_code ec;
         fs::remove_all(data / L"thumbnails", ec);
+        RemoveOptimized();
         for (const wchar_t* name : {L"settings.json", L"settings.json.tmp", L"log.txt", L"log.old.txt"}) {
             fs::remove(data / name, ec);
         }

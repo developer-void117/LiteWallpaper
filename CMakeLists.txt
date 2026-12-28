@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LiteWallpaper VERSION 0.3.0 LANGUAGES CXX RC)
+project(LiteWallpaper VERSION 0.4.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,10 +20,10 @@ add_executable(LiteWallpaper WIN32
   src/install.cpp
   src/json.cpp
   src/log.cpp
-  src/loop_source.cpp
   src/main_window.cpp
   src/monitors.cpp
   src/mood.cpp
+  src/optimizer.cpp
   src/player.cpp
   src/settings.cpp
   src/thumbnails.cpp

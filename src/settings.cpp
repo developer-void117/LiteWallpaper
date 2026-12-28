@@ -13,6 +13,7 @@ namespace {
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunValue[] = APP_ID;
 constexpr const wchar_t* kFitNames[] = {L"fill", L"fit", L"stretch"};
+constexpr const wchar_t* kPowerNames[] = {L"original", L"balanced", L"lowest"};
 
 std::filesystem::path SettingsPath() { return DataDir() / L"settings.json"; }
 
@@ -50,6 +51,10 @@ Settings Settings::Load() {
     for (int i = 0; i < 3; ++i) {
         if (fit == kFitNames[i]) s.fit = static_cast<Fit>(i);
     }
+    const std::wstring power = json->Text(L"power");
+    for (int i = 0; i < 3; ++i) {
+        if (power == kPowerNames[i]) s.power = static_cast<Power>(i);
+    }
     s.pauseOnBattery = json->Flag(L"pauseOnBattery", true);
     s.pauseWhenCovered = json->Flag(L"pauseWhenCovered", true);
     s.trayHintShown = json->Flag(L"trayHintShown", false);
@@ -70,6 +75,7 @@ bool Settings::Save() const {
     }
     out += perMonitor.empty() ? L"}" : L"\n  }";
     out += std::wstring(L",\n  \"fit\": ") + JsonQuote(kFitNames[static_cast<int>(fit)]);
+    out += std::wstring(L",\n  \"power\": ") + JsonQuote(kPowerNames[static_cast<int>(power)]);
     out += std::wstring(L",\n  \"pauseOnBattery\": ") + flag(pauseOnBattery);
     out += std::wstring(L",\n  \"pauseWhenCovered\": ") + flag(pauseWhenCovered);
     out += std::wstring(L",\n  \"trayHintShown\": ") + flag(trayHintShown);

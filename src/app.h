@@ -8,6 +8,7 @@
 
 #include "desktop.h"
 #include "monitors.h"
+#include "optimizer.h"
 #include "player.h"
 #include "settings.h"
 #include "updater.h"
@@ -34,7 +35,8 @@ public:
     bool HasWallpaper() const;
     bool IsActive(const std::wstring& path) const;  // Chosen for the current target.
     bool UserPaused() const { return userPaused_; }
-    std::wstring Status(bool withName = true) const;
+    std::wstring Status() const;
+    const Player* Showing(const std::wstring& path) const;  // Null until it is ready.
     bool Playing() const;
     const std::wstring& Notice() const { return notice_; }
     bool NoticeIsGood() const { return noticeIsGood_; }
@@ -46,6 +48,7 @@ public:
     void RemoveWallpaper();
     void SetFit(Fit fit);
     void TogglePause();
+    void SetPower(Power power);
     void SetPauseOnBattery(bool enabled);
     void SetStartup(bool enabled);
     void ChooseVideo();
@@ -80,8 +83,11 @@ private:
     void FreeVideo();
     void ScheduleSync(UINT delay);
     std::wstring WantedFor(const Monitor& monitor) const;
-    Player* FindPlayer(const std::wstring& path) const;
-    void OnPlayerEvent(WPARAM id, DWORD event);
+    OptimizeJob JobFor(const std::wstring& path) const;
+    Player* Newest(const std::wstring& path) const;
+    void Optimize();
+    void OnOptimized(Optimizer::Result result);
+    void OnPlayerEvent(WPARAM id);
     void OnDeviceLost();
 
     void CheckCoverage();
@@ -114,7 +120,9 @@ private:
     std::vector<Monitor> monitors_;
     DesktopHost host_;
     VideoSystem system_;
-    std::vector<std::unique_ptr<Player>> players_;  // Destroyed before system_.
+    std::vector<std::unique_ptr<Player>> players_;  // Oldest first. Destroyed before system_.
+    std::unique_ptr<Optimizer> optimizer_;
+    std::set<std::wstring> asIs_;  // Videos that need no smaller copy, or could not get one.
     std::vector<Surface> surfaces_;
     WPARAM nextPlayerId_ = 1;
     int attachAttempts_ = 0;

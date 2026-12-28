@@ -1,14 +1,14 @@
 #include "player.h"
 
-#include <d3d10.h>
+#include <dxgi1_4.h>
 #include <mferror.h>
-#include <wrl/implements.h>
+#include <mfreadwrite.h>
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include "log.h"
-#include "loop_source.h"
 
 bool VideoSystem::Start(HWND target) {
     if (started_) return true;
@@ -28,15 +28,13 @@ bool VideoSystem::Create() {
         return false;
     }
     // Media Foundation uses the device from its own threads.
-    ComPtr<ID3D10Multithread> multithread;
-    if (!Ok(device.As(&multithread), L"ID3D10Multithread")) return false;
+    ComPtr<ID3D11Multithread> multithread;
+    if (!Ok(device.As(&multithread), L"ID3D11Multithread")) return false;
     multithread->SetMultithreadProtected(TRUE);
 
     UINT token = 0;
     if (!Ok(MFCreateDXGIDeviceManager(&token, &manager), L"MFCreateDXGIDeviceManager") ||
-        !Ok(manager->ResetDevice(device.Get(), token), L"ResetDevice") ||
-        !Ok(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
-            L"MediaEngineClassFactory")) {
+        !Ok(manager->ResetDevice(device.Get(), token), L"ResetDevice")) {
         return false;
     }
 
@@ -86,143 +84,378 @@ void VideoSystem::Stop() {
     // the whole graphics device, alive for as long as the app runs.
     if (composition) Ok(composition->Commit(), L"Final commit");
     composition.Reset();
-    factory.Reset();
     manager.Reset();
     device.Reset();
     MFShutdown();
     started_ = false;
 }
 
-class Player::Notify
-    : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
-                                          IMFMediaEngineNotify> {
+// Owns everything the playback thread uses.
+class Player::Renderer {
 public:
-    Notify(HWND window, WPARAM id) : window_(window), id_(id) {}
+    std::wstring error;
+    SIZE size{}, output{};
+    double rate = 0;
+    ComPtr<IDXGISwapChain1> swapChain;
 
-    // Called on Media Foundation threads.
-    STDMETHODIMP EventNotify(DWORD event, DWORD_PTR param1, DWORD param2) override {
-        switch (event) {
-            case MF_MEDIA_ENGINE_EVENT_ERROR:
-                errorKind = static_cast<unsigned>(param1);
-                errorCode = static_cast<HRESULT>(param2);
-                [[fallthrough]];
-            case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA:
-            case MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY:
-            case MF_MEDIA_ENGINE_EVENT_FORMATCHANGE:
-                PostMessageW(window_, WM_APP_PLAYER, id_, static_cast<LPARAM>(event));
+    bool Open(ID3D11Device* device, IMFDXGIDeviceManager* manager, const std::wstring& file, SIZE screen,
+              bool ownCopy) {
+        device_ = device;
+        device->GetImmediateContext(&context_);
+        ComPtr<IMFAttributes> options;
+        ComPtr<IMFMediaType> native, wanted;
+        error = L"The file is damaged or is not H.264 video.";
+        if (!Ok(device_.As(&videoDevice_), L"ID3D11VideoDevice") ||
+            !Ok(context_.As(&videoContext_), L"ID3D11VideoContext1") ||
+            !Ok(MFCreateAttributes(&options, 2), L"MFCreateAttributes") ||
+            !Ok(options->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, manager), L"D3D_MANAGER") ||
+            // Copies made by this app have no reordered frames, so the decoder can hold fewer.
+            !Ok(options->SetUINT32(MF_LOW_LATENCY, ownCopy), L"LOW_LATENCY") ||
+            !Ok(MFCreateSourceReaderFromURL(file.c_str(), options.Get(), &reader_), L"Opening the video") ||
+            !Ok(reader_->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE), L"SelectNone") ||
+            !Ok(reader_->SetStreamSelection(kVideo, TRUE), L"SelectVideo") ||
+            !Ok(reader_->GetNativeMediaType(kVideo, 0, &native), L"GetNativeMediaType")) {
+            return false;
         }
-        return S_OK;
+        error = L"Windows cannot decode it. Use H.264 video.";
+        if (!Ok(MFCreateMediaType(&wanted), L"MFCreateMediaType") ||
+            !Ok(wanted->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), L"MAJOR_TYPE") ||
+            !Ok(wanted->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12), L"SUBTYPE") ||
+            !Ok(reader_->SetCurrentMediaType(kVideo, nullptr, wanted.Get()), L"Choosing the decoder")) {
+            return false;
+        }
+
+        UINT32 width = 0, height = 0, ax = 1, ay = 1;
+        MFGetAttributeSize(native.Get(), MF_MT_FRAME_SIZE, &width, &height);
+        if (FAILED(MFGetAttributeRatio(native.Get(), MF_MT_PIXEL_ASPECT_RATIO, &ax, &ay)) || !ax || !ay) ax = ay = 1;
+        if (FAILED(MFGetAttributeRatio(native.Get(), MF_MT_FRAME_RATE, &rateTop_, &rateBottom_)) || !rateTop_ ||
+            !rateBottom_) {
+            rateTop_ = 30;
+            rateBottom_ = 1;
+        }
+        if (!width || !height) return false;
+        rate = static_cast<double>(rateTop_) / rateBottom_;
+        rotation_ = MFGetAttributeUINT32(native.Get(), MF_MT_VIDEO_ROTATION, 0) / 90 % 4;
+        size = {std::max(1L, std::lround(static_cast<double>(width) * ax / ay)), static_cast<LONG>(height)};
+        if (rotation_ % 2) std::swap(size.cx, size.cy);
+        // Never draw more pixels than the monitor can show.
+        const double scale = std::min(1.0, std::max(static_cast<double>(screen.cx) / size.cx,
+                                                    static_cast<double>(screen.cy) / size.cy));
+        output = {std::max(2L, std::lround(size.cx * scale)), std::max(2L, std::lround(size.cy * scale))};
+
+        // Without a label, players guess the color standard from the height.
+        const UINT32 matrix = MFGetAttributeUINT32(native.Get(), MF_MT_YUV_MATRIX, 0);
+        const bool sd = matrix ? matrix == MFVideoTransferMatrix_BT601 : height <= 576;
+        const bool full = MFGetAttributeUINT32(native.Get(), MF_MT_VIDEO_NOMINAL_RANGE, 0) == MFNominalRange_0_255;
+        color_ = sd ? (full ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601)
+                    : (full ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+
+        error = L"The graphics driver could not show this video.";
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIFactory2> factory;
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = static_cast<UINT>(output.cx);
+        desc.Height = static_cast<UINT>(output.cy);
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 2;
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        return Ok(device_.As(&dxgi), L"IDXGIDevice") && Ok(dxgi->GetAdapter(&adapter), L"GetAdapter") &&
+               Ok(adapter->GetParent(IID_PPV_ARGS(&factory)), L"IDXGIFactory2") &&
+               Ok(factory->CreateSwapChainForComposition(device, &desc, nullptr, &swapChain), L"CreateSwapChain");
     }
 
-    std::atomic<unsigned> errorKind = 0;
-    std::atomic<HRESULT> errorCode = S_OK;
+    // Decodes the next frame and draws it, ready to present. `time` is when it is due since
+    // the first frame, and keeps growing when the video starts over.
+    bool Prepare(LONGLONG& time) {
+        error = L"The file is damaged or is not H.264 video.";
+        for (int rewinds = 0; rewinds < 2;) {
+            DWORD flags = 0;
+            LONGLONG at = 0;
+            ComPtr<IMFSample> sample;
+            if (!Ok(reader_->ReadSample(kVideo, 0, nullptr, &flags, &at, &sample), L"ReadSample")) return false;
+            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) processor_.Reset();
+            if (sample) {
+                LONGLONG length = 0;
+                if (FAILED(sample->GetSampleDuration(&length)) || length <= 0) {
+                    length = static_cast<LONGLONG>(1e7 / rate);
+                }
+                if (first_ < 0) first_ = at;
+                end_ = std::max(end_, at + length);
+                time = at - first_ + offset_;
+                return Draw(sample.Get());
+            }
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+                if (first_ < 0) break;
+                offset_ += end_ - first_;
+                PROPVARIANT start{};
+                start.vt = VT_I8;
+                if (!Ok(reader_->SetCurrentPosition(GUID_NULL, start), L"Rewinding")) return false;
+                ++rewinds;
+            }
+        }
+        return false;
+    }
+
+    bool Present() {
+        error = L"The graphics driver could not show this video.";
+        return Ok(swapChain->Present(0, 0), L"Present");
+    }
 
 private:
-    HWND window_;
-    WPARAM id_;
-};
+    static constexpr DWORD kVideo = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 
-Player::Player(VideoSystem& system, std::wstring p, WPARAM i) : path(std::move(p)), id(i), system_(system) {}
-
-std::unique_ptr<Player> Player::Create(VideoSystem& system, const std::wstring& path, WPARAM id) {
-    std::unique_ptr<Player> player(new Player(system, path, id));
-    const DWORD attributes = GetFileAttributesW(path.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        player->Fail(L"The file was moved or deleted.");
-        return player;
+    // Sets up the conversion from the decoder's textures to the swap chain.
+    bool CreateProcessor(const D3D11_TEXTURE2D_DESC& input) {
+        const D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                                                         {rateTop_, rateBottom_},
+                                                         input.Width,
+                                                         input.Height,
+                                                         {rateTop_, rateBottom_},
+                                                         static_cast<UINT>(output.cx),
+                                                         static_cast<UINT>(output.cy),
+                                                         D3D11_VIDEO_USAGE_PLAYBACK_NORMAL};
+        enumerator_.Reset();
+        processor_.Reset();
+        views_.clear();
+        if (!Ok(videoDevice_->CreateVideoProcessorEnumerator(&content, &enumerator_), L"VideoProcessorEnumerator") ||
+            !Ok(videoDevice_->CreateVideoProcessor(enumerator_.Get(), 0, &processor_), L"CreateVideoProcessor")) {
+            return false;
+        }
+        // Decoders pad frames, for example from 1080 to 1088 lines. Leave the padding out.
+        RECT visible{0, 0, static_cast<LONG>(input.Width), static_cast<LONG>(input.Height)};
+        ComPtr<IMFMediaType> type;
+        MFVideoArea area{};
+        UINT32 width = 0, height = 0;
+        if (SUCCEEDED(reader_->GetCurrentMediaType(kVideo, &type))) {
+            if (SUCCEEDED(type->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, reinterpret_cast<UINT8*>(&area), sizeof(area),
+                                        nullptr)) && area.Area.cx > 0 && area.Area.cy > 0) {
+                visible = {area.OffsetX.value, area.OffsetY.value, area.OffsetX.value + area.Area.cx,
+                           area.OffsetY.value + area.Area.cy};
+            } else if (SUCCEEDED(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &width, &height))) {
+                visible = {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+            }
+        }
+        videoContext_->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &visible);
+        videoContext_->VideoProcessorSetStreamColorSpace1(processor_.Get(), 0, color_);
+        videoContext_->VideoProcessorSetOutputColorSpace1(processor_.Get(), DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+        // No driver "enhancements": they cost power and change the picture.
+        videoContext_->VideoProcessorSetStreamAutoProcessingMode(processor_.Get(), 0, FALSE);
+        videoContext_->VideoProcessorSetStreamRotation(processor_.Get(), 0, rotation_ != 0,
+                                                       static_cast<D3D11_VIDEO_PROCESSOR_ROTATION>(rotation_));
+        return true;
     }
 
-    player->notify_ = Microsoft::WRL::Make<Notify>(system.controller, id);
-    ComPtr<IMFAttributes> options;
-    ComPtr<IMFMediaEngine> engine;
-    BSTR url = SysAllocString(path.c_str());
-    const bool ok =
-        url && player->notify_ && Ok(MFCreateAttributes(&options, 4), L"MFCreateAttributes") &&
-        Ok(options->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, player->notify_.Get()), L"MEDIA_ENGINE_CALLBACK") &&
-        Ok(options->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, system.manager.Get()), L"MEDIA_ENGINE_DXGI_MANAGER") &&
-        Ok(options->SetUnknown(MF_MEDIA_ENGINE_EXTENSION, MakeLoopingSource(path).Get()), L"MEDIA_ENGINE_EXTENSION") &&
-        Ok(options->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM), L"OUTPUT_FORMAT") &&
-        Ok(system.factory->CreateInstance(MF_MEDIA_ENGINE_FORCEMUTE, options.Get(), &engine), L"CreateInstance") &&
-        Ok(engine.As(&player->engine_), L"IMFMediaEngineEx") &&
-        Ok(player->engine_->EnableWindowlessSwapchainMode(TRUE), L"EnableWindowlessSwapchainMode") &&
-        Ok(player->engine_->SetMuted(TRUE), L"SetMuted") &&
-        Ok(player->engine_->SetAutoPlay(FALSE), L"SetAutoPlay") &&
-        Ok(player->engine_->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC), L"SetPreload") &&
-        Ok(player->engine_->SetSource(url), L"SetSource");
-    SysFreeString(url);
-    if (!ok) player->Fail(L"Windows could not start its video player.");
-    return player;
+    // The texture holding a decoded frame. Usually the decoder's own; if Windows had to decode
+    // on the CPU, the frame is uploaded first.
+    bool Texture(IMFSample* sample, ComPtr<ID3D11Texture2D>& texture, UINT& index) {
+        ComPtr<IMFMediaBuffer> buffer;
+        ComPtr<IMFDXGIBuffer> dxgi;
+        index = 0;
+        if (!Ok(sample->GetBufferByIndex(0, &buffer), L"GetBufferByIndex")) return false;
+        if (SUCCEEDED(buffer.As(&dxgi))) {
+            return Ok(dxgi->GetResource(IID_PPV_ARGS(&texture)), L"GetResource") &&
+                   Ok(dxgi->GetSubresourceIndex(&index), L"GetSubresourceIndex");
+        }
+        ComPtr<IMFMediaType> type;
+        UINT32 width = 0, height = 0;
+        LONG stride = 0;
+        if (!Ok(reader_->GetCurrentMediaType(kVideo, &type), L"GetCurrentMediaType") ||
+            !Ok(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &width, &height), L"FRAME_SIZE")) {
+            return false;
+        }
+        stride = static_cast<LONG>(MFGetAttributeUINT32(type.Get(), MF_MT_DEFAULT_STRIDE, width));
+        if (!upload_ || !processor_) {
+            const CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_NV12, width, height, 1, 1, D3D11_BIND_DECODER);
+            upload_.Reset();
+            if (!Ok(device_->CreateTexture2D(&desc, nullptr, &upload_), L"CreateTexture2D")) return false;
+        }
+        BYTE* data = nullptr;
+        DWORD bytes = 0;
+        if (!Ok(buffer->Lock(&data, nullptr, &bytes), L"Lock")) return false;
+        const bool whole = stride > 0 && bytes >= static_cast<ULONGLONG>(stride) * height * 3 / 2;
+        if (whole) context_->UpdateSubresource(upload_.Get(), 0, nullptr, data, static_cast<UINT>(stride), 0);
+        buffer->Unlock();
+        texture = upload_;
+        return whole;
+    }
+
+    bool Draw(IMFSample* sample) {
+        ComPtr<ID3D11Texture2D> texture, target;
+        UINT index = 0;
+        if (!Texture(sample, texture, index)) return false;
+        error = L"The graphics driver could not show this video.";
+        if (!processor_) {
+            D3D11_TEXTURE2D_DESC desc{};
+            texture->GetDesc(&desc);
+            if (!CreateProcessor(desc)) return false;
+        }
+        // The decoder reuses a few textures, so their views are kept.
+        auto view = std::find_if(views_.begin(), views_.end(),
+                                 [&](const View& v) { return v.texture == texture && v.index == index; });
+        if (view == views_.end()) {
+            if (views_.size() >= 64) views_.clear();
+            D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC desc{};
+            desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+            desc.Texture2D.ArraySlice = index;
+            View next{texture, index, nullptr};
+            if (!Ok(videoDevice_->CreateVideoProcessorInputView(texture.Get(), enumerator_.Get(), &desc, &next.view),
+                    L"InputView")) {
+                return false;
+            }
+            view = views_.insert(views_.end(), std::move(next));
+        }
+        ComPtr<ID3D11VideoProcessorOutputView> out;
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outDesc{};
+        outDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        D3D11_VIDEO_PROCESSOR_STREAM stream{};
+        stream.Enable = TRUE;
+        stream.pInputSurface = view->view.Get();
+        return Ok(swapChain->GetBuffer(0, IID_PPV_ARGS(&target)), L"GetBuffer") &&
+               Ok(videoDevice_->CreateVideoProcessorOutputView(target.Get(), enumerator_.Get(), &outDesc, &out),
+                  L"OutputView") &&
+               Ok(videoContext_->VideoProcessorBlt(processor_.Get(), out.Get(), 0, 1, &stream), L"VideoProcessorBlt");
+    }
+
+    struct View {
+        ComPtr<ID3D11Texture2D> texture;
+        UINT index;
+        ComPtr<ID3D11VideoProcessorInputView> view;
+    };
+
+    ComPtr<ID3D11Device> device_;
+    ComPtr<ID3D11DeviceContext> context_;
+    ComPtr<ID3D11VideoDevice> videoDevice_;
+    ComPtr<ID3D11VideoContext1> videoContext_;
+    ComPtr<ID3D11VideoProcessorEnumerator> enumerator_;
+    ComPtr<ID3D11VideoProcessor> processor_;
+    ComPtr<ID3D11Texture2D> upload_;
+    std::vector<View> views_;
+    ComPtr<IMFSourceReader> reader_;
+    DXGI_COLOR_SPACE_TYPE color_ = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+    UINT32 rateTop_ = 0, rateBottom_ = 0, rotation_ = 0;
+    LONGLONG first_ = -1, end_ = 0, offset_ = 0;
+};
+
+Player::Player(VideoSystem& system, std::wstring p, std::wstring s, SIZE box, WPARAM i)
+    : path(std::move(p)), source(std::move(s)), screen(box), id(i), controller_(system.controller),
+      wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+    const DWORD attributes = GetFileAttributesW(source.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        Report(State::Failed, L"The file was moved or deleted.");
+        return;
+    }
+    thread_ = std::thread([this, device = system.device, manager = system.manager] {
+        const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+        Run(device.Get(), manager.Get());
+        if (com) CoUninitialize();
+    });
 }
 
 Player::~Player() {
-    if (engine_) engine_->Shutdown();
-}
-
-void Player::Fail(std::wstring message) {
-    state = State::Failed;
-    error = std::move(message);  // App reports and logs it.
-}
-
-bool Player::RefreshSurface() {
-    HANDLE handle = nullptr;
-    if (!Ok(engine_->GetVideoSwapchainHandle(&handle), L"GetVideoSwapchainHandle") || !handle) return false;
-    ComPtr<IUnknown> next;
-    const bool ok = Ok(system_.composition->CreateSurfaceFromHandle(handle, &next), L"CreateSurfaceFromHandle");
-    CloseHandle(handle);
-    if (ok) surface = next;
-    return ok;
-}
-
-bool Player::OnEvent(DWORD event) {
-    if (state == State::Failed) return false;
-    switch (event) {
-        case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA: {
-            DWORD w = 0, h = 0, ax = 0, ay = 0;
-            if (!engine_->HasVideo() || FAILED(engine_->GetNativeVideoSize(&w, &h)) || !w || !h) {
-                Fail(L"Windows cannot decode it. Use H.264 video.");
-                return true;
-            }
-            size = {static_cast<LONG>(w), static_cast<LONG>(h)};
-            if (SUCCEEDED(engine_->GetVideoAspectRatio(&ax, &ay)) && ax && ay) {
-                size.cx = std::max(1L, std::lround(static_cast<double>(h) * ax / ay));
-            }
-            LimitOutput(1.0f);
-            return false;
-        }
-        case MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY:
-        case MF_MEDIA_ENGINE_EVENT_FORMATCHANGE:
-            if (!size.cx) return false;
-            if (!RefreshSurface()) {
-                if (state == State::Loading && event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY) {
-                    Fail(L"The graphics driver could not show this video.");
-                    return true;
-                }
-                return false;
-            }
-            if (event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY) state = State::Ready;
-            return state == State::Ready;
-        case MF_MEDIA_ENGINE_EVENT_ERROR: {
-            const HRESULT hr = notify_->errorCode;
-            Log(L"Media engine error %u, 0x%08lX", notify_->errorKind.load(), static_cast<unsigned long>(hr));
-            Fail(L"The file is damaged or is not H.264 video.");
-            return true;
-        }
+    {
+        std::scoped_lock lock(mutex_);
+        stop_ = true;
     }
-    return false;
+    SetEvent(wake_.get());
+    if (thread_.joinable()) thread_.join();
+}
+
+void Player::Report(State next, std::wstring message) {
+    {
+        std::scoped_lock lock(mutex_);
+        shared_.state = next;
+        shared_.error = std::move(message);  // App reports and logs it.
+    }
+    PostMessageW(controller_, WM_APP_PLAYER, id, 0);
+}
+
+bool Player::OnEvent() {
+    std::scoped_lock lock(mutex_);
+    if (shared_.state == state) return false;
+    state = shared_.state;
+    error = shared_.error;
+    size = shared_.size;
+    output = shared_.output;
+    rate = shared_.rate;
+    surface = shared_.surface;
+    return true;
 }
 
 void Player::SetPlaying(bool playing) {
     if (state != State::Ready || playing == playing_) return;
-    if (Ok(playing ? engine_->Play() : engine_->Pause(), playing ? L"Play" : L"Pause")) playing_ = playing;
+    playing_ = playing;
+    {
+        std::scoped_lock lock(mutex_);
+        wanted_ = playing;
+    }
+    SetEvent(wake_.get());
 }
 
-void Player::LimitOutput(float scale) {
-    if (!size.cx || state == State::Failed) return;
-    scale = std::min(scale, 1.0f);
-    // Video surfaces need even sizes.
-    const SIZE next{std::max(2L, std::lround(size.cx * scale) & ~1L), std::max(2L, std::lround(size.cy * scale) & ~1L)};
-    if (next.cx == output.cx && next.cy == output.cy) return;
-    const RECT target{0, 0, next.cx, next.cy};
-    const MFARGB border{0, 0, 0, 255};
-    if (Ok(engine_->UpdateVideoStream(nullptr, &target, &border), L"UpdateVideoStream")) output = next;
+void Player::Run(ID3D11Device* device, IMFDXGIDeviceManager* manager) {
+    Renderer renderer;
+    LONGLONG due = 0;
+    if (!renderer.Open(device, manager, source, screen, source != path) || !renderer.Prepare(due) || !renderer.Present()) {
+        Report(State::Failed, renderer.error);
+        return;
+    }
+    {
+        std::scoped_lock lock(mutex_);
+        shared_.size = renderer.size;
+        shared_.output = renderer.output;
+        shared_.rate = renderer.rate;
+        shared_.surface = renderer.swapChain;
+    }
+    Report(State::Ready, {});
+
+    // Precise without raising the timer rate of the whole PC.
+    const UniqueHandle timer(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                    TIMER_MODIFY_STATE | SYNCHRONIZE));
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    const auto now = [&] {
+        LARGE_INTEGER t;
+        QueryPerformanceCounter(&t);
+        return static_cast<LONGLONG>(static_cast<double>(t.QuadPart) * 1e7 / static_cast<double>(frequency.QuadPart));
+    };
+    constexpr LONGLONG kTooLate = 2'000'000;  // 0.2 seconds
+    LONGLONG start = 0;       // When the first frame would have been shown.
+    bool prepared = false;    // The next frame is drawn and waits for its time.
+    bool running = false;
+    for (;;) {
+        bool wanted;
+        {
+            std::scoped_lock lock(mutex_);
+            if (stop_) return;
+            wanted = wanted_;
+        }
+        if (!wanted) {
+            running = false;
+            WaitForSingleObject(wake_.get(), INFINITE);
+            continue;
+        }
+        if (!running) start = now() - due;  // Go on from the frame that is showing.
+        if (!prepared && !renderer.Prepare(due)) break;
+        prepared = running = true;
+        const LONGLONG early = start + due - now();
+        if (early > 0) {
+            LARGE_INTEGER time;
+            time.QuadPart = -early;
+            const HANDLE handles[] = {wake_.get(), timer.get()};
+            const bool set = timer && SetWaitableTimer(timer.get(), &time, 0, nullptr, nullptr, FALSE);
+            if (WaitForMultipleObjects(set ? 2 : 1, handles, FALSE,
+                                       set ? INFINITE : static_cast<DWORD>(early / 10000) + 1) == WAIT_OBJECT_0) {
+                continue;
+            }
+        } else if (early < -kTooLate) {
+            start = now() - due;  // The PC was busy. Do not rush to catch up.
+        }
+        if (!renderer.Present()) break;
+        prepared = false;
+    }
+    Report(State::Failed, renderer.error);
 }

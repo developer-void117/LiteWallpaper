@@ -2,10 +2,11 @@
 #include <d3d11_4.h>
 #include <dcomp.h>
 #include <mfapi.h>
-#include <mfmediaengine.h>
+#include <mfidl.h>
 
-#include <atomic>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include "util.h"
 
@@ -21,7 +22,6 @@ public:
     HWND controller = nullptr;
     ComPtr<ID3D11Device> device;
     ComPtr<IMFDXGIDeviceManager> manager;
-    ComPtr<IMFMediaEngineClassFactory> factory;
     ComPtr<IDCompositionDevice> composition;
     ComPtr<IDCompositionSurface> black;  // One pixel, stretched behind letterboxed video.
 
@@ -33,37 +33,53 @@ private:
     DWORD lostCookie_ = 0;
 };
 
-// One decoded video. Media Foundation presents each new frame straight into a
-// swap chain that DWM composes, so this process does not wake up per frame.
+// One looping video. Its thread sleeps until a frame is due, then the graphics card
+// decodes and scales the next one into a swap chain that DWM composes. Frames stay on
+// the graphics card, and nothing runs while it is paused.
 class Player {
 public:
     enum class State { Loading, Ready, Failed };
 
-    static std::unique_ptr<Player> Create(VideoSystem& system, const std::wstring& path, WPARAM id);
+    // Plays `source`, which is `path` itself or a smaller copy of it, at no more than the
+    // size needed to fill `screen`.
+    Player(VideoSystem& system, std::wstring path, std::wstring source, SIZE screen, WPARAM id);
     ~Player();
 
-    // Handles an event posted to the controller. Returns true if state or surface changed.
-    bool OnEvent(DWORD event);
+    // Handles WM_APP_PLAYER. Returns true if the state changed.
+    bool OnEvent();
     void SetPlaying(bool playing);
-    // Never decode into a surface larger than any monitor needs.
-    void LimitOutput(float scale);
 
     const std::wstring path;
+    const std::wstring source;
+    const SIZE screen;
     const WPARAM id;
+
+    // Valid once Ready.
     State state = State::Loading;
     std::wstring error;
-    SIZE size{};      // Display size of the video.
-    SIZE output{};    // Size of the swap chain.
+    SIZE size{};         // Size of the video.
+    SIZE output{};       // Size of the swap chain.
+    double rate = 0;     // Frames per second.
     ComPtr<IUnknown> surface;
 
 private:
-    class Notify;
-    Player(VideoSystem& system, std::wstring p, WPARAM i);
-    void Fail(std::wstring message);
-    bool RefreshSurface();
+    struct Shared {      // Written by the thread before it posts, read by OnEvent.
+        State state = State::Loading;
+        std::wstring error;
+        SIZE size{}, output{};
+        double rate = 0;
+        ComPtr<IUnknown> surface;
+    };
+    class Renderer;
+    void Run(ID3D11Device* device, IMFDXGIDeviceManager* manager);
+    void Report(State state, std::wstring error);
 
-    VideoSystem& system_;
-    ComPtr<Notify> notify_;
-    ComPtr<IMFMediaEngineEx> engine_;
+    const HWND controller_;
+    std::mutex mutex_;   // Guards shared_, wanted_ and stop_.
+    Shared shared_;
+    bool wanted_ = false;
+    bool stop_ = false;
+    UniqueHandle wake_;
+    std::thread thread_;
     bool playing_ = false;
 };

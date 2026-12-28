@@ -28,8 +28,9 @@ std::string Narrow(const std::wstring& text);
 std::wstring ExePath();
 
 // Messages posted to the hidden controller window.
-constexpr UINT WM_APP_PLAYER = WM_APP + 1;       // wParam: player id, lParam: MF_MEDIA_ENGINE_EVENT
+constexpr UINT WM_APP_PLAYER = WM_APP + 1;       // wParam: player id
 constexpr UINT WM_APP_DEVICE_LOST = WM_APP + 2;
 constexpr UINT WM_APP_TRAY = WM_APP + 3;
 constexpr UINT WM_APP_SHOW = WM_APP + 4;         // A second launch asks for the window.
 constexpr UINT WM_APP_UPDATE = WM_APP + 5;       // lParam: UpdateResult*, owned by the receiver
+constexpr UINT WM_APP_OPTIMIZED = WM_APP + 6;    // wParam: Optimizer::Result

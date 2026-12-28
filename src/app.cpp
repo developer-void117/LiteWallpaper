@@ -124,11 +124,68 @@ std::wstring App::WantedFor(const Monitor& monitor) const {
     return failed_.contains(path) ? std::wstring{} : path;
 }
 
-Player* App::FindPlayer(const std::wstring& path) const {
-    for (const auto& player : players_) {
-        if (SamePath(player->path, path)) return player.get();
+// While a video is replaced by its smaller copy, two players have the same path.
+Player* App::Newest(const std::wstring& path) const {
+    for (size_t i = players_.size(); i-- > 0;) {
+        if (SamePath(players_[i]->path, path)) return players_[i].get();
     }
     return nullptr;
+}
+
+const Player* App::Showing(const std::wstring& path) const {
+    for (const Surface& s : surfaces_) {
+        if (s.player && SamePath(s.player->path, path)) return s.player;
+    }
+    return nullptr;
+}
+
+OptimizeJob App::JobFor(const std::wstring& path) const {
+    OptimizeJob job{path, {}, asIs_.contains(path) ? Power::Original : settings_.power};
+    for (const Monitor& m : monitors_) {
+        if (!SamePath(WantedFor(m), path)) continue;
+        job.screen.cx = std::max(job.screen.cx, m.rect.right - m.rect.left);
+        job.screen.cy = std::max(job.screen.cy, m.rect.bottom - m.rect.top);
+    }
+    return job;
+}
+
+// Makes smaller copies of the videos that are playing, one at a time.
+void App::Optimize() {
+    if (optimizer_) {
+        const OptimizeJob& job = optimizer_->Job();
+        const OptimizeJob now = JobFor(job.path);
+        if (now.power != job.power || now.screen.cx != job.screen.cx || now.screen.cy != job.screen.cy) {
+            optimizer_.reset();  // Not wanted any more.
+        } else {
+            optimizer_->SetPaused(!Playing());
+        }
+    }
+    if (optimizer_ || !Playing()) return;
+    for (const Surface& s : surfaces_) {
+        if (!s.player || s.player->source != s.player->path) continue;
+        OptimizeJob job = JobFor(s.player->path);
+        // A finished copy is already being loaded.
+        if (job.power == Power::Original || !job.screen.cx || !FindOptimized(job).empty()) continue;
+        optimizer_ = std::make_unique<Optimizer>(controller_, std::move(job));
+        return;
+    }
+}
+
+void App::OnOptimized(Optimizer::Result result) {
+    if (!optimizer_) return;
+    if (result == Optimizer::Result::Progress) {
+        if (window_) window_->Refresh();
+        return;
+    }
+    const std::wstring path = optimizer_->Job().path;
+    optimizer_.reset();
+    if (result == Optimizer::Result::Done) {
+        Log(L"Made a smaller copy of \"%s\"", FileName(path).c_str());
+    } else {
+        if (result == Optimizer::Result::Failed) Log(L"No smaller copy of \"%s\"", FileName(path).c_str());
+        asIs_.insert(path);
+    }
+    Sync();
 }
 
 void App::ScheduleSync(UINT delay) {
@@ -171,11 +228,16 @@ void App::Sync() {
 
     for (const Monitor& m : monitors_) {
         const std::wstring path = WantedFor(m);
-        if (path.empty() || FindPlayer(path)) continue;
-        players_.push_back(Player::Create(system_, path, nextPlayerId_++));
-        if (players_.back()->state == Player::State::Failed) {
-            PostMessageW(controller_, WM_APP_PLAYER, players_.back()->id, MF_MEDIA_ENGINE_EVENT_ERROR);
+        if (path.empty()) continue;
+        const OptimizeJob job = JobFor(path);
+        std::wstring source = FindOptimized(job);
+        if (source.empty()) source = path;
+        const Player* newest = Newest(path);
+        if (newest && newest->source == source && newest->screen.cx == job.screen.cx &&
+            newest->screen.cy == job.screen.cy) {
+            continue;
         }
+        players_.push_back(std::make_unique<Player>(system_, path, source, job.screen, nextPlayerId_++));
     }
 
     // Remove windows whose monitor is gone or no longer wants a video.
@@ -187,7 +249,7 @@ void App::Sync() {
 
     bool attached = true;
     for (const Monitor& m : monitors_) {
-        Player* player = WantedFor(m).empty() ? nullptr : FindPlayer(WantedFor(m));
+        Player* player = WantedFor(m).empty() ? nullptr : Newest(WantedFor(m));
         if (player && player->state == Player::State::Ready) attached &= Show(m, player);
     }
     if (attached) {
@@ -204,7 +266,7 @@ void App::Sync() {
                                        [&](const Surface& s) { return s.player == player.get(); });
         const bool needed = std::any_of(monitors_.begin(), monitors_.end(),
                                         [&](const Monitor& m) { return SamePath(WantedFor(m), player->path); });
-        return !shown && !needed;
+        return !shown && !(needed && Newest(player->path) == player.get());
     });
 
     if (trying_ && !players_.empty() && std::all_of(players_.begin(), players_.end(), [](const auto& p) {
@@ -213,23 +275,14 @@ void App::Sync() {
         trying_ = false;
         lastGood_ = settings_;
         settings_.Save();
-    }
-
-    // Decode output no larger than the biggest monitor showing each video.
-    for (const auto& player : players_) {
-        float scale = 0;
-        for (const Surface& s : surfaces_) {
-            if (s.player != player.get() || !player->size.cx) continue;
-            const float w = static_cast<float>(s.monitor.rect.right - s.monitor.rect.left) / player->size.cx;
-            const float h = static_cast<float>(s.monitor.rect.bottom - s.monitor.rect.top) / player->size.cy;
-            scale = std::max({scale, w, h});
-        }
-        if (scale > 0) player->LimitOutput(scale);
+        std::vector<std::wstring> inUse;
+        for (const auto& player : players_) inUse.push_back(player->source);
+        PruneOptimized(inUse);
     }
     for (Surface& s : surfaces_) LayOut(s);
     if (system_.Running()) Ok(system_.composition->Commit(), L"Commit");
 
-    CheckCoverage();
+    CheckCoverage();  // Also starts or pauses playback.
 }
 
 bool App::Show(const Monitor& monitor, Player* player) {
@@ -319,21 +372,22 @@ void App::DestroyAll() {
 void App::FreeVideo() {
     const bool hadSurfaces = !surfaces_.empty();
     while (!surfaces_.empty()) DestroySurface(surfaces_.size() - 1);
+    optimizer_.reset();
     players_.clear();
     system_.Stop();
     if (hadSurfaces) RestoreDesktop(host_);
     host_ = {};
 }
 
-void App::OnPlayerEvent(WPARAM id, DWORD event) {
+void App::OnPlayerEvent(WPARAM id) {
     const auto it = std::find_if(players_.begin(), players_.end(), [&](const auto& p) { return p->id == id; });
     if (it == players_.end()) return;
     Player& player = **it;
-    if (event == MF_MEDIA_ENGINE_EVENT_ERROR && system_.device && FAILED(system_.device->GetDeviceRemovedReason())) {
+    if (!player.OnEvent()) return;
+    if (player.state == Player::State::Failed && system_.device && FAILED(system_.device->GetDeviceRemovedReason())) {
         OnDeviceLost();
         return;
     }
-    if (!player.OnEvent(event) && player.state != Player::State::Failed) return;
     if (player.state != Player::State::Failed) {
         deviceFailures_ = 0;
         Sync();
@@ -345,7 +399,15 @@ void App::OnPlayerEvent(WPARAM id, DWORD event) {
     for (size_t i = surfaces_.size(); i-- > 0;) {
         if (surfaces_[i].player == &player) DestroySurface(i);
     }
+    const bool copy = player.source != path;
+    if (copy) DeleteFileW(player.source.c_str());
     players_.erase(it);
+    if (copy) {  // Only the smaller copy is broken. Play the original instead.
+        Log(L"%s", message.c_str());
+        asIs_.insert(path);
+        Sync();
+        return;
+    }
     failed_.insert(path);
     if (trying_) {  // Go back to what was showing before.
         trying_ = false;
@@ -402,6 +464,7 @@ void App::UpdatePlayback() {
         });
         player->SetPlaying(visible && !GloballyPaused());
     }
+    Optimize();
     Changed();
 }
 
@@ -494,7 +557,7 @@ bool App::Playing() const {
     return !players_.empty() && !surfaces_.empty() && !GloballyPaused() && !OutOfSight();
 }
 
-std::wstring App::Status(bool withName) const {
+std::wstring App::Status() const {
     if (!HasWallpaper()) return L"No live wallpaper is set. Your Windows wallpaper is showing.";
     if (surfaces_.empty() && !freed_) return L"Loading\u2026";
     if (userPaused_) return L"Paused";
@@ -502,9 +565,8 @@ std::wstring App::Status(bool withName) const {
     if (onBattery_ && settings_.pauseOnBattery) return L"Paused to save battery";
     if (OutOfSight()) return L"Paused while a window covers the desktop";
     if (players_.empty()) return L"Loading\u2026";
-    if (!withName) return L"Playing";
-    if (players_.size() == 1) return L"Playing " + FileName(players_[0]->path);
-    return L"Playing " + std::to_wstring(players_.size()) + L" videos";
+    if (optimizer_) return L"Optimizing " + std::to_wstring(optimizer_->Percent()) + L"%";
+    return L"Playing";
 }
 
 void App::SetTarget(const std::wstring& monitorId) {
@@ -516,6 +578,7 @@ void App::Apply(const std::wstring& path) {
     notice_.clear();
     freed_ = false;
     failed_.clear();
+    asIs_.clear();
     deviceFailures_ = attachAttempts_ = 0;
     if (!trying_) lastGood_ = settings_;
     trying_ = true;
@@ -553,6 +616,13 @@ void App::SetFit(Fit fit) {
 void App::TogglePause() {
     userPaused_ = !userPaused_;
     UpdatePlayback();
+}
+
+void App::SetPower(Power power) {
+    settings_.power = lastGood_.power = power;
+    settings_.Save();
+    asIs_.clear();
+    Sync();
 }
 
 void App::SetPauseOnBattery(bool enabled) {
@@ -808,7 +878,10 @@ LRESULT App::OnMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) 
             }
             return 0;
         case WM_APP_PLAYER:
-            OnPlayerEvent(wParam, static_cast<DWORD>(lParam));
+            OnPlayerEvent(wParam);
+            return 0;
+        case WM_APP_OPTIMIZED:
+            OnOptimized(static_cast<Optimizer::Result>(wParam));
             return 0;
         case WM_APP_DEVICE_LOST:
             OnDeviceLost();

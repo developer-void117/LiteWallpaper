@@ -35,7 +35,7 @@ public:
 private:
     enum class Action {
         ShowWallpapers, ShowSettings, Exit, Pause, Remove, Fit, Target, Choose, OpenFolder, ChangeFolder, Card,
-        Startup, Battery, Update, Dismiss,
+        Startup, Power, Battery, Update, Dismiss,
     };
     enum class Look { Nav, Button, Primary, Glass, Segment, Toggle, Card };
     enum class Page { Wallpapers, Settings };
@@ -72,8 +72,11 @@ private:
     void PaintWallpapers();
     void PaintSettings();
     void PaintHero();
+    float Chip(float x, float y, const std::wstring& text, const D2D1_COLOR_F* dot = nullptr);
+    void UpdateUsage();
     ID2D1Bitmap* Bitmap(const std::wstring& path);
-    void Picture(ID2D1Bitmap* bitmap, const D2D1_RECT_F& rect, float radius, float zoom = 1, float opacity = 1);
+    void Picture(ID2D1Bitmap* bitmap, const D2D1_RECT_F& rect, float radius, float zoom = 1, float opacity = 1,
+                 D2D1_POINT_2F shift = {});
     void Shade(ID2D1LinearGradientBrush* brush, D2D1_POINT_2F from, D2D1_POINT_2F to, const D2D1_RECT_F& rect,
                float radius);
     void Glow(const D2D1_RECT_F& rect, float radius, float strength);
@@ -107,6 +110,7 @@ private:
     ComPtr<ID2D1HwndRenderTarget> target_;
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1LinearGradientBrush> accent_, shade_, shadeUp_;
+    ComPtr<ID2D1RadialGradientBrush> spotlight_;
     ComPtr<ID2D1Bitmap> logo_;
     ComPtr<IDWriteTextFormat> title_, display_, heading_, body_, small_, icon_, bigIcon_;
 
@@ -150,6 +154,11 @@ private:
     bool animating_ = false;
     bool motion_ = true;
     LONGLONG lastFrame_ = 0;
+    D2D1_POINT_2F cursor_{};    // Pointer position in the window.
+    D2D1_POINT_2F pan_{};       // The preview leans a little towards the pointer, -1 to 1.
+    float spot_ = 0;            // Strength of the light under the pointer.
+    std::wstring usage_;        // CPU and RAM of this app, while Settings is open.
+    ULONGLONG usageCpu_ = 0, usageTime_ = 0;
     float ambience_ = 0;
     ComPtr<ID2D1Bitmap> backdrop_, backdropBefore_;
 };

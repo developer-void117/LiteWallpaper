@@ -10,6 +10,7 @@
 #include "app.h"
 #include "install.h"
 #include "log.h"
+#include "optimizer.h"
 #include "util.h"
 
 std::wstring Widen(const std::string& utf8) {
@@ -78,6 +79,7 @@ int Main(HINSTANCE instance) {
     const std::vector<std::wstring> args = Arguments();
     const auto has = [&](const wchar_t* name) { return std::find(args.begin(), args.end(), name) != args.end(); };
 
+    if (!args.empty() && args[0] == L"--optimize") return RunOptimizer({args.begin() + 1, args.end()});
     if (has(L"--exit")) {
         StopRunningCopy();
         return 0;

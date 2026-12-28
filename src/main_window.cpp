@@ -3,6 +3,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <ole2.h>
+#include <psapi.h>
 #include <uiautomation.h>
 #include <wincodec.h>
 #include <windowsx.h>
@@ -32,10 +33,13 @@ constexpr float kSidebar = 196;
 constexpr float kPad = 24;
 constexpr float kButton = 36;
 constexpr float kGap = 8;
-constexpr float kHero = 264;
+constexpr float kHeroMin = 270;
+constexpr float kHeroMax = 430;
 constexpr float kCardGap = 16;
 constexpr float kCardMin = 220;
 constexpr UINT_PTR kAnimate = 1;
+constexpr UINT_PTR kUsage = 2;
+constexpr float kPill = kButton / 2;  // Fully rounded buttons.
 constexpr float kRow = 72;
 constexpr float kNotice = 44;
 constexpr int kMinWidth = 940;
@@ -52,7 +56,8 @@ constexpr wchar_t kIconFolder[] = L"\uE838";
 constexpr wchar_t kIconUpdate[] = L"\uE895";
 constexpr wchar_t kIconPower[] = L"\uE7E8";
 constexpr wchar_t kIconBattery[] = L"\uE945";
-constexpr wchar_t kIconApply[] = L"\uE73E";
+constexpr wchar_t kIconSpeed[] = L"\uEC4A";
+constexpr wchar_t kIconUsage[] = L"\uE9D9";
 
 D2D1_COLOR_F Rgb(UINT32 rgb) { return D2D1::ColorF(rgb); }
 
@@ -242,8 +247,23 @@ void MainWindow::ApplyTheme() {
     }
     const BOOL dark = !light;
     DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    const COLORREF caption = light ? RGB(0xFA, 0xFA, 0xFC) : RGB(0x14, 0x15, 0x1A);
+    // The title bar continues the backdrop, and the window's edge takes the accent.
+    D2D1_COLOR_F top = theme_.window;
+    COLORREF edge = DWMWA_COLOR_DEFAULT;
+    const auto ref = [](const D2D1_COLOR_F& c) {
+        return RGB(std::lround(c.r * 255), std::lround(c.g * 255), std::lround(c.b * 255));
+    };
+    if (mood != moods_.end() && !mood->second.blurred.empty()) {
+        float sum[3]{};
+        for (UINT x = 0; x < Mood::kWidth; ++x) {
+            for (int c = 0; c < 3; ++c) sum[c] += mood->second.blurred[x * 4 + c] / 255.0f / Mood::kWidth;
+        }
+        top = Mix(top, {sum[2], sum[1], sum[0], 1}, ambience_);
+        if (mood->second.colorful) edge = ref(Mix(top, theme_.accent, 0.55f));
+    }
+    const COLORREF caption = ref(top);
     DwmSetWindowAttribute(window_, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+    DwmSetWindowAttribute(window_, DWMWA_BORDER_COLOR, &edge, sizeof(edge));
     accent_.Reset();  // Made again in the new colors.
 }
 
@@ -271,6 +291,7 @@ void MainWindow::OnDrop(HDROP drop) {
         app_.Report(L"That is not an MP4 file. Drop an MP4 to use it as your wallpaper.");
     } else {
         page_ = Page::Wallpapers;
+        KillTimer(window_, kUsage);
         app_.Apply(video);
     }
 }
@@ -378,7 +399,7 @@ void MainWindow::LayOut() {
 void MainWindow::LayOutWallpapers() {
     const D2D1_SIZE_F size = Size();
     const float left = kSidebar + kPad, right = size.width - kPad;
-    hero_ = {left, 16, right, 16 + kHero};
+    hero_ = {left, 16, right, 16 + std::clamp(size.height * 0.48f, kHeroMin, kHeroMax)};
 
     const std::wstring current = Current();
     if (app_.HasWallpaper()) {
@@ -386,8 +407,8 @@ void MainWindow::LayOutWallpapers() {
                       app_.UserPaused() ? kIconPlay : kIconPause};
         Control remove{Action::Remove, Look::Glass, {}, L"Remove", kIconRemove};
         remove.enabled = !current.empty();
-        const float y = hero_.bottom - 24 - kButton;
-        pause.rect = {left + 24, y, left + 24 + ButtonWidth(pause), y + kButton};
+        const float y = hero_.bottom - 20 - kButton;
+        pause.rect = {left + 20, y, left + 20 + ButtonWidth(pause), y + kButton};
         remove.rect = {pause.rect.right + kGap, y, pause.rect.right + kGap + ButtonWidth(remove), y + kButton};
         Add(pause);
         Add(remove);
@@ -465,6 +486,16 @@ void MainWindow::LayOutSettings() {
         {{Action::Startup, Look::Toggle, {}, L"", L"", 0, StartsWithWindows()}});
     row(kIconBattery, L"Pause on battery", L"Stop the video while your PC is unplugged",
         {{Action::Battery, Look::Toggle, {}, L"", L"", 0, app_.Config().pauseOnBattery}});
+    const wchar_t* powerNames[] = {L"Original", L"Balanced", L"Lowest"};
+    const wchar_t* powerDetails[] = {L"Plays the video as it is. Uses the most power.",
+                                     L"Fits the video to your monitor. Looks the same, uses less.",
+                                     L"Also limits it to 30 fps. Less smooth, uses the least."};
+    std::vector<Control> powers;
+    for (size_t i = 0; i < 3; ++i) {
+        powers.push_back({Action::Power, Look::Segment, {}, powerNames[i], L"", i,
+                          static_cast<size_t>(app_.Config().power) == i});
+    }
+    row(kIconSpeed, L"Power use", powerDetails[static_cast<size_t>(app_.Config().power)], std::move(powers));
     if (app_.Config().folder.empty()) {
         row(kIconFolder, L"Wallpaper folder", L"No folder selected",
             {{Action::ChangeFolder, Look::Button, {}, L"Select folder"}});
@@ -477,6 +508,31 @@ void MainWindow::LayOutSettings() {
     update.enabled = !app_.UpdateBusy();
     row(kIconUpdate, L"Updates", L"You have version " APP_VERSION L". The app only goes online when you click this.",
         {update});
+    AddRow(y, kIconUsage, L"Usage right now", usage_.empty() ? L"Measuring\u2026" : usage_);
+}
+
+// CPU and RAM of this app, measured every two seconds while Settings is showing.
+void MainWindow::UpdateUsage() {
+    FILETIME created, ended, kernel, user;
+    PROCESS_MEMORY_COUNTERS memory{};
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user) ||
+        !GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory))) {
+        return;
+    }
+    const auto ticks = [](const FILETIME& t) { return static_cast<ULONGLONG>(t.dwHighDateTime) << 32 | t.dwLowDateTime; };
+    const ULONGLONG cpu = ticks(kernel) + ticks(user), now = GetTickCount64();
+    if (usageTime_ && now > usageTime_) {
+        const double percent = static_cast<double>(cpu - usageCpu_) / 100.0 / static_cast<double>(now - usageTime_) /
+                               GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        wchar_t text[96];
+        swprintf_s(text, L"CPU %.1f%%, RAM %zu MB. This includes the open window.", percent,
+                   memory.WorkingSetSize / (1024 * 1024));
+        usage_ = text;
+        LayOut();
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+    usageCpu_ = cpu;
+    usageTime_ = now;
 }
 
 // ---------------------------------------------------------------- drawing
@@ -493,8 +549,16 @@ bool MainWindow::CreateTarget() {
     };
     const auto brushes = [&] {
         return gradient(theme_.accent, theme_.accent2, accent_) &&
-               gradient(D2D1::ColorF(0x07080C, 0.72f), D2D1::ColorF(0x07080C, 0.0f), shade_) &&
-               gradient(D2D1::ColorF(0x07080C, 0.0f), D2D1::ColorF(0x07080C, 0.86f), shadeUp_);
+               gradient(D2D1::ColorF(0x07080C, 0.55f), D2D1::ColorF(0x07080C, 0.0f), shade_) &&
+               gradient(D2D1::ColorF(0x07080C, 0.0f), D2D1::ColorF(0x07080C, 0.74f), shadeUp_);
+    };
+    const auto light = [&] {
+        const D2D1_GRADIENT_STOP stops[] = {{0, D2D1::ColorF(0xFFFFFF, 0.22f)}, {1, D2D1::ColorF(0xFFFFFF, 0)}};
+        ComPtr<ID2D1GradientStopCollection> collection;
+        return Ok(target_->CreateGradientStopCollection(stops, 2, &collection), L"GradientStops") &&
+               Ok(target_->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties({}, {}, 260, 260),
+                                                     collection.Get(), &spotlight_),
+                  L"CreateRadialGradientBrush");
     };
     // The app icon, at the exact pixel size it is drawn.
     const auto logo = [&] {
@@ -522,7 +586,7 @@ bool MainWindow::CreateTarget() {
                                            &target_),
               L"CreateHwndRenderTarget") &&
            Ok(target_->CreateSolidColorBrush(theme_.text, &brush_), L"CreateSolidColorBrush") &&
-                    brushes();
+                    brushes() && light();
     if (ok) logo();
     return ok;
 }
@@ -565,15 +629,16 @@ ID2D1Bitmap* MainWindow::Bitmap(const std::wstring& path) {
 
 // Fills a rounded rectangle with the picture, cropped to its shape. Keeps more of the
 // top than the bottom, because that is where faces and skylines usually are.
-void MainWindow::Picture(ID2D1Bitmap* bitmap, const D2D1_RECT_F& r, float radius, float zoom, float opacity) {
+void MainWindow::Picture(ID2D1Bitmap* bitmap, const D2D1_RECT_F& r, float radius, float zoom, float opacity,
+                         D2D1_POINT_2F shift) {
     ComPtr<ID2D1BitmapBrush> brush;
     if (FAILED(target_->CreateBitmapBrush(bitmap, &brush))) return;
     const D2D1_SIZE_F s = bitmap->GetSize();
     const float w = r.right - r.left, h = r.bottom - r.top, scale = std::max(w / s.width, h / s.height) * zoom;
     brush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     brush->SetOpacity(opacity);
-    brush->SetTransform(D2D1::Matrix3x2F(scale, 0, 0, scale, r.left + (w - s.width * scale) / 2,
-                                         r.top + (h - s.height * scale) * 0.35f));
+    brush->SetTransform(D2D1::Matrix3x2F(scale, 0, 0, scale, r.left + (w - s.width * scale) / 2 + shift.x,
+                                         r.top + (h - s.height * scale) * 0.35f + shift.y));
     target_->FillRoundedRectangle({r, radius, radius}, brush.Get());
 }
 
@@ -601,10 +666,10 @@ void MainWindow::DrawSlider(Action action) {
         all.right = c.rect.right;
     }
     if (all.right == 0) return;
-    Fill(Grow(all, 4), 12, D2D1::ColorF(0x12141B, 0.72f));
-    Outline(Grow(all, 4), 12, D2D1::ColorF(0xFFFFFF, 0.18f), 1);
+    Fill(Grow(all, 4), kPill + 4, D2D1::ColorF(0x12141B, 0.72f));
+    Outline(Grow(all, 4), kPill + 4, D2D1::ColorF(0xFFFFFF, 0.18f), 1);
     const auto slider = sliders_.find(action);
-    if (slider != sliders_.end()) FillAccent(slider->second.rect, 9, 1);
+    if (slider != sliders_.end()) FillAccent(slider->second.rect, kPill, 1);
 }
 
 // ---------------------------------------------------------------- color and motion
@@ -700,6 +765,17 @@ void MainWindow::Animate() {
         }
     }
     lit_ = std::move(lit);
+    const bool over = page_ == Page::Wallpapers && tracking_ && Contains(hero_, cursor_.x, cursor_.y);
+    approach(spot_, over ? 1.0f : 0.0f, 0.25f);
+    const D2D1_POINT_2F lean{over ? (cursor_.x - hero_.left) / (hero_.right - hero_.left) * 2 - 1 : 0,
+                             over ? (cursor_.y - hero_.top) / (hero_.bottom - hero_.top) * 2 - 1 : 0};
+    const float pull = 1 - std::exp(-elapsed * 7);
+    pan_ = {Mix(pan_.x, lean.x, pull), Mix(pan_.y, lean.y, pull)};
+    if (std::abs(pan_.x - lean.x) + std::abs(pan_.y - lean.y) < 0.004f) {
+        pan_ = lean;
+    } else {
+        moving = true;
+    }
     approach(fade_, 1, 0.45f);
     approach(enter_, 1, 0.28f);
     if (fade_ == 1) backdropBefore_.Reset();
@@ -720,16 +796,18 @@ void MainWindow::FillAccent(const D2D1_RECT_F& r, float radius, float opacity) {
 void MainWindow::DrawCard(const Control& c, float lit) {
     lit = Ease(lit);
     const D2D1_RECT_F r = Grow(c.rect, 2 * lit);
-    if (c.on) Glow(r, 14, 1);
+    if (c.on || lit > 0) Glow(r, 14, c.on ? 1 : lit * 0.8f);
     Fill(r, 14, theme_.card);
-    if (ID2D1Bitmap* bitmap = Bitmap(c.text)) {
+    ID2D1Bitmap* bitmap = Bitmap(c.text);
+    if (bitmap) {
         Picture(bitmap, r, 14, 1 + 0.06f * lit);
-    } else {
+        if (!c.on && lit > 0) Fill(r, 14, D2D1::ColorF(0x07080C, 0.28f * lit));
+    } else {  // Without a picture, only the name tells it apart.
         Text(kIconPictures, bigIcon_.Get(), {r.left, r.top, r.right, r.bottom - 24}, theme_.muted,
              DWRITE_TEXT_ALIGNMENT_CENTER);
+        Text(Title(c.text), small_.Get(), {r.left + 16, r.bottom - 40, r.right - 16, r.bottom - 8}, theme_.muted,
+             DWRITE_TEXT_ALIGNMENT_CENTER);
     }
-    Shade(shadeUp_.Get(), {0, Mix(r.top, r.bottom, 0.45f)}, {0, r.bottom}, r, 14);
-    Text(Title(c.text), body_.Get(), {r.left + 16, r.bottom - 40, r.right - 16, r.bottom - 8}, Rgb(0xFFFFFF));
 
     if (c.on) {
         const std::wstring badge = L"In use";
@@ -742,7 +820,7 @@ void MainWindow::DrawCard(const Control& c, float lit) {
         target_->DrawRoundedRectangle({Grow(r, -1), 13, 13}, accent_.Get(), 2.5f);
     } else {
         Outline(r, 14, Mix(D2D1::ColorF(0xFFFFFF, 0.12f), D2D1::ColorF(0xFFFFFF, 0.55f), lit), 1.2f);
-        const D2D1_POINT_2F mid{(r.left + r.right) / 2, (r.top + r.bottom) / 2 - 4};
+        const D2D1_POINT_2F mid{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
         const D2D1_RECT_F apply{mid.x - 42, mid.y - 18, mid.x + 42, mid.y + 18};
         if (lit > 0) {
             FillAccent(apply, 18, lit);
@@ -789,17 +867,17 @@ void MainWindow::DrawControl(size_t index) {
             break;
         default: {
             if (c.look == Look::Primary) {
-                if (c.enabled) Glow(c.rect, 10, 0.35f + 0.65f * lit);
-                FillAccent(c.rect, 10, c.enabled ? 1.0f : 0.4f);
-                if (lit > 0) Fill(c.rect, 10, D2D1::ColorF(0xFFFFFF, 0.16f * lit));
+                if (c.enabled) Glow(c.rect, kPill, 0.35f + 0.65f * lit);
+                FillAccent(c.rect, kPill, c.enabled ? 1.0f : 0.4f);
+                if (lit > 0) Fill(c.rect, kPill, D2D1::ColorF(0xFFFFFF, 0.16f * lit));
                 color = theme_.onAccent;
             } else if (c.look == Look::Glass) {  // On top of the preview, so it ignores the theme.
-                Fill(c.rect, 10, Mix(D2D1::ColorF(0x12141B, 0.60f), D2D1::ColorF(0x4A4F60, 0.80f), lit));
-                Outline(c.rect, 10, D2D1::ColorF(0xFFFFFF, 0.20f + 0.25f * lit), 1);
+                Fill(c.rect, kPill, Mix(D2D1::ColorF(0x12141B, 0.60f), D2D1::ColorF(0x4A4F60, 0.80f), lit));
+                Outline(c.rect, kPill, D2D1::ColorF(0xFFFFFF, 0.20f + 0.25f * lit), 1);
                 color = Rgb(0xFFFFFF);
             } else {
-                Fill(c.rect, 10, Mix(theme_.card, theme_.hover, lit));
-                Outline(c.rect, 10, theme_.border, 1);
+                Fill(c.rect, kPill, Mix(theme_.card, theme_.hover, lit));
+                Outline(c.rect, kPill, theme_.border, 1);
             }
             if (!c.enabled) color.a = 0.5f;
             D2D1_RECT_F label = c.rect;
@@ -811,7 +889,7 @@ void MainWindow::DrawControl(size_t index) {
                  *c.icon ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_CENTER);
         }
     }
-    if (showFocus_ && focus_ == static_cast<int>(index)) Outline(Grow(c.rect, 3), 13, theme_.text, 2);
+    if (showFocus_ && focus_ == static_cast<int>(index)) Outline(Grow(c.rect, 3), c.look == Look::Card || c.look == Look::Nav ? 16.0f : kPill + 3, theme_.text, 2);
 }
 
 // Drifting circles of light for the preview when there is no wallpaper yet.
@@ -833,36 +911,54 @@ void MainWindow::PaintOrbs() {
 }
 
 void MainWindow::PaintHero() {
-    const float left = hero_.left + 28, right = hero_.right - 28, t = Ease(fade_);
+    const float left = hero_.left + 28, right = hero_.right - 28, middle = (hero_.top + hero_.bottom) / 2, t = Ease(fade_);
     const bool active = !shown_.empty();
     Glow(hero_, 18, 0.45f);
     ID2D1Bitmap* before = previous_.empty() ? nullptr : Bitmap(previous_);
     ID2D1Bitmap* bitmap = active ? Bitmap(shown_) : nullptr;
     FillAccent(hero_, 18, 1);
     if (!active) PaintOrbs();
-    if (before && t < 1) Picture(before, hero_, 18, 1, bitmap ? 1 : 1 - t);
-    if (bitmap) Picture(bitmap, hero_, 18, 1.04f - 0.04f * t, t);
-    // Darkened at the left and bottom, so white text is readable on any picture.
-    Shade(shade_.Get(), {hero_.left, 0}, {Mix(hero_.left, hero_.right, 0.75f), 0}, hero_, 18);
-    Shade(shadeUp_.Get(), {0, Mix(hero_.top, hero_.bottom, 0.35f)}, {0, hero_.bottom}, hero_, 18);
+    const D2D1_POINT_2F shift{-pan_.x * 9, -pan_.y * 6};
+    if (before && t < 1) Picture(before, hero_, 18, 1.05f, bitmap ? 1 : 1 - t, shift);
+    if (bitmap) Picture(bitmap, hero_, 18, 1.09f - 0.04f * t, t, shift);
+    // Darkened only where there is text or a button, so the picture stays clear.
+    if (!active) Shade(shade_.Get(), {hero_.left, 0}, {Mix(hero_.left, hero_.right, 0.75f), 0}, hero_, 18);
+    if (active) Shade(shadeUp_.Get(), {0, hero_.bottom - 120}, {0, hero_.bottom}, hero_, 18);
+    if (spot_ > 0) {
+        spotlight_->SetCenter(cursor_);
+        spotlight_->SetOpacity(spot_);
+        target_->FillRoundedRectangle({hero_, 18, 18}, spotlight_.Get());
+    }
     Outline(hero_, 18, D2D1::ColorF(0xFFFFFF, 0.16f), 1);
 
     if (!active) {
-        Text(L"Select live wallpaper", display_.Get(), {left, hero_.top + 92, right, hero_.top + 134}, Rgb(0xFFFFFF));
+        Text(L"Select live wallpaper", display_.Get(), {left, middle - 38, right, middle + 4}, Rgb(0xFFFFFF));
         Text(L"Your Windows wallpaper is showing until you select one.", body_.Get(),
-             {left, hero_.top + 136, right, hero_.top + 160}, Rgb(0xE3E5EE));
+             {left, middle + 6, right, middle + 30}, Rgb(0xE3E5EE));
         return;
     }
-    // Status, with a dot that is green while the video plays.
-    const std::wstring status = app_.Status(false);
-    const float y = hero_.bottom - 24 - kButton - 84;
-    const D2D1_RECT_F chip{left - 4, y, left + 36 + Measure(status, small_.Get()), y + 26};
-    Fill(chip, 13, D2D1::ColorF(0x12141B, 0.66f));
-    Outline(chip, 13, D2D1::ColorF(0xFFFFFF, 0.16f), 1);
-    brush_->SetColor(app_.Playing() ? Rgb(0x5BE49B) : Rgb(0xFFC66B));
-    target_->FillEllipse({{chip.left + 14, y + 13}, 4, 4}, brush_.Get());
-    Text(status, small_.Get(), {chip.left + 26, y, chip.right, y + 26}, Rgb(0xFFFFFF));
-    Text(Title(shown_), display_.Get(), {left, y + 30, right, y + 72}, Rgb(0xFFFFFF));
+    // The dot is green while the video plays.
+    const D2D1_COLOR_F dot = app_.Playing() ? Rgb(0x5BE49B) : Rgb(0xFFC66B);
+    const float next = Chip(hero_.left + 20, hero_.top + 20, app_.Status(), &dot);
+    if (const Player* player = app_.Showing(shown_)) {
+        Chip(next + kGap, hero_.top + 20,
+             std::to_wstring(player->output.cx) + L" \u00D7 " + std::to_wstring(player->output.cy) + L"  \u00B7  " +
+                 std::to_wstring(std::lround(player->rate)) + L" fps");
+    }
+}
+
+// A small label on the preview. Returns its right edge.
+float MainWindow::Chip(float x, float y, const std::wstring& text, const D2D1_COLOR_F* dot) {
+    const float start = x + (dot ? 28 : 14);
+    const D2D1_RECT_F chip{x, y, start + Measure(text, small_.Get()) + 14, y + 28};
+    Fill(chip, 14, D2D1::ColorF(0x12141B, 0.66f));
+    Outline(chip, 14, D2D1::ColorF(0xFFFFFF, 0.16f), 1);
+    if (dot) {
+        brush_->SetColor(*dot);
+        target_->FillEllipse({{x + 16, y + 14}, 4, 4}, brush_.Get());
+    }
+    Text(text, small_.Get(), {start, y, chip.right, y + 28}, Rgb(0xFFFFFF));
+    return chip.right;
 }
 
 void MainWindow::PaintWallpapers() {
@@ -926,6 +1022,7 @@ void MainWindow::PaintSettings() {
         Text(row.detail, small_.Get(), {row.rect.left + 68, row.rect.top + 33, limit, row.rect.top + 51},
              theme_.muted);
     }
+    DrawSlider(Action::Power);
 }
 
 void MainWindow::Paint() {
@@ -974,6 +1071,7 @@ void MainWindow::Paint() {
             accent_.Reset();
             shade_.Reset();
             shadeUp_.Reset();
+            spotlight_.Reset();
             brush_.Reset();
             target_.Reset();
             Refresh();
@@ -1064,6 +1162,14 @@ void MainWindow::Invoke(size_t index) {
         case Action::ShowSettings:
             page_ = c.action == Action::ShowSettings ? Page::Settings : Page::Wallpapers;
             enter_ = motion_ ? 0.0f : 1.0f;
+            if (page_ == Page::Settings) {
+                usage_.clear();
+                usageTime_ = 0;
+                UpdateUsage();
+                SetTimer(window_, kUsage, 2000, nullptr);
+            } else {
+                KillTimer(window_, kUsage);
+            }
             return Refresh();
         case Action::Pause: return app_.TogglePause();
         case Action::Remove: return app_.RemoveWallpaper();
@@ -1074,6 +1180,7 @@ void MainWindow::Invoke(size_t index) {
         case Action::ChangeFolder: return app_.ChooseFolder();
         case Action::Card: return app_.Apply(c.text);
         case Action::Startup: return app_.SetStartup(!c.on);
+        case Action::Power: return app_.SetPower(static_cast<::Power>(c.index));
         case Action::Battery: return app_.SetPauseOnBattery(!c.on);
         case Action::Update: return app_.CheckUpdates();
         case Action::Dismiss: return app_.ClearNotice();
@@ -1149,7 +1256,9 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 tracking_ = TrackMouseEvent(&track) != 0;
             }
             const int hot = HitTest(lParam);
-            if (hot != hot_) {
+            const float scale = 96.0f / GetDpiForWindow(window_);
+            cursor_ = {GET_X_LPARAM(lParam) * scale, GET_Y_LPARAM(lParam) * scale};
+            if (hot != hot_ || (motion_ && page_ == Page::Wallpapers && (Contains(hero_, cursor_.x, cursor_.y) || spot_ > 0))) {
                 hot_ = hot;
                 StartAnimation();
             }
@@ -1191,6 +1300,7 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             break;
         case WM_TIMER:
             if (wParam == kAnimate) Animate();
+            if (wParam == kUsage && !IsIconic(window_)) UpdateUsage();
             return 0;
         case WM_GETOBJECT:
             if (static_cast<long>(lParam) == UiaRootObjectId) return accessibility_.OnGetObject(wParam, lParam);
