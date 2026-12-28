@@ -1,5 +1,5 @@
 @echo off
-rem Builds build\LiteWallpaper.exe. Usage: build.cmd [Release^|Debug]
+rem Builds build\Livescape.exe. Usage: build.cmd [Release^|Debug]
 setlocal
 set "CONFIG=%~1"
 if "%CONFIG%"=="" set "CONFIG=Release"

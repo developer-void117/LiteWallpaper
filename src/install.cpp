@@ -11,7 +11,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr wchar_t kUninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LiteWallpaper";
+constexpr wchar_t kOldUninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" OLD_APP_ID;
+constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t kApprovedKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+constexpr wchar_t kUninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" APP_ID;
 
 fs::path KnownFolder(REFKNOWNFOLDERID id) {
     PWSTR text = nullptr;
@@ -21,16 +25,17 @@ fs::path KnownFolder(REFKNOWNFOLDERID id) {
     return result;
 }
 
-fs::path InstallDir() {
+fs::path InstallDir(const wchar_t* id = APP_ID) {
     const fs::path base = KnownFolder(FOLDERID_LocalAppData);
-    return base.empty() ? fs::path{} : base / L"Programs" / L"LiteWallpaper";
+    return base.empty() ? fs::path{} : base / L"Programs" / id;
 }
 
-fs::path InstalledExe() { return InstallDir() / L"LiteWallpaper.exe"; }
+fs::path InstalledExe() { return InstallDir() / APP_ID L".exe"; }
+fs::path OldExe() { return InstallDir(OLD_APP_ID) / OLD_APP_ID L".exe"; }
 
-fs::path ShortcutIn(REFKNOWNFOLDERID id) {
+fs::path ShortcutIn(REFKNOWNFOLDERID id, const wchar_t* name = APP_ID) {
     const fs::path folder = KnownFolder(id);
-    return folder.empty() ? fs::path{} : folder / L"LiteWallpaper.lnk";
+    return folder.empty() ? fs::path{} : folder / (std::wstring(name) + L".lnk");
 }
 
 bool CreateShortcut(const fs::path& link, const fs::path& target) {
@@ -82,7 +87,7 @@ bool Install(std::wstring& error) {
         error = L"The app was installed, but the Desktop shortcut could not be created. Open it from the Start menu.";
     }
 
-    SetValue(L"DisplayName", L"LiteWallpaper");
+    SetValue(L"DisplayName", APP_ID);
     SetValue(L"DisplayIcon", target.wstring());
     SetValue(L"Publisher", L"developer-void117");
     SetValue(L"InstallLocation", target.parent_path().wstring());
@@ -94,9 +99,91 @@ bool Install(std::wstring& error) {
     return true;
 }
 
-bool StartInstalledCopy() {
+bool OldInstallExists() {
+    std::error_code ec;
+    return fs::exists(OldExe(), ec);
+}
+
+bool RunningOldInstall() { return SamePath(ExePath(), OldExe().wstring()); }
+
+bool ReplaceOldInstall(std::wstring& error) {
+    std::error_code ec;
+    const fs::path base = KnownFolder(FOLDERID_LocalAppData);
+    if (base.empty()) return false;
+    const auto exists = [](const wchar_t* key, const wchar_t* value) {
+        return RegGetValueW(HKEY_CURRENT_USER, key, value, RRF_RT_ANY, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+    };
+
+    // A renamed shortcut keeps its place on the desktop. Install then points it at the new file.
+    const fs::path oldDesktop = ShortcutIn(FOLDERID_Desktop, OLD_APP_ID);
+    const bool hadDesktop = fs::exists(oldDesktop, ec);
+    if (hadDesktop) MoveFileExW(oldDesktop.c_str(), ShortcutIn(FOLDERID_Desktop).c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (!Install(error)) {
+        if (hadDesktop) MoveFileExW(ShortcutIn(FOLDERID_Desktop).c_str(), oldDesktop.c_str(), 0);
+        return false;
+    }
+    if (!hadDesktop) fs::remove(ShortcutIn(FOLDERID_Desktop), ec);
+
+    // Settings, pictures and smaller copies. Never over something that is already there.
+    const fs::path from = base / OLD_APP_ID, to = DataDir();
+    if (!to.empty()) {
+        for (const wchar_t* name : {L"settings.json", L"thumbnails", L"optimized"}) {
+            if (fs::exists(from / name, ec) && !fs::exists(to / name, ec)) {
+                fs::rename(from / name, to / name, ec);
+                if (ec) Log(L"Moving %s failed: %d", name, ec.value());
+            }
+        }
+        // Only if the settings made it, so nothing the user chose can be lost.
+        if (!fs::exists(from / L"settings.json", ec)) {
+            for (const wchar_t* name : {L"settings.json.tmp", L"log.txt", L"log.old.txt"}) fs::remove(from / name, ec);
+            fs::remove(from, ec);  // Fails harmlessly if anything else is in it.
+        }
+    }
+
+    if (exists(kRunKey, OLD_APP_ID)) {
+        const std::wstring command = L"\"" + InstalledExe().wstring() + L"\" --background";
+        RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, APP_ID, REG_SZ, command.c_str(),
+                        static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+        // Whether it was switched off in Task Manager.
+        BYTE state[64];
+        DWORD size = sizeof(state);
+        if (RegGetValueW(HKEY_CURRENT_USER, kApprovedKey, OLD_APP_ID, RRF_RT_REG_BINARY, nullptr, state, &size) ==
+            ERROR_SUCCESS) {
+            RegSetKeyValueW(HKEY_CURRENT_USER, kApprovedKey, APP_ID, REG_BINARY, state, size);
+        }
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, OLD_APP_ID);
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, kApprovedKey, OLD_APP_ID);
+    }
+    fs::remove(ShortcutIn(FOLDERID_Programs, OLD_APP_ID), ec);
+    RegDeleteTreeW(HKEY_CURRENT_USER, kOldUninstallKey);
+    Log(L"Moved over from %s", OLD_APP_ID);
+    return true;
+}
+
+void CopyOldSettings() {
+    const fs::path base = KnownFolder(FOLDERID_LocalAppData);
+    if (base.empty() || DataDir().empty()) return;
+    std::error_code ec;
+    fs::copy_file(base / OLD_APP_ID / L"settings.json", DataDir() / L"settings.json", fs::copy_options::skip_existing, ec);
+}
+
+void DeleteOldInstall() {
+    // Its entry in Settings > Apps is gone once everything has been moved over.
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kOldUninstallKey, 0, KEY_READ, &key) == ERROR_SUCCESS) {
+        RegCloseKey(key);
+        return;
+    }
+    std::error_code ec;
+    if (!RunningInstalledCopy() || !fs::exists(InstallDir(OLD_APP_ID), ec)) return;
+    for (const wchar_t* end : {L"", L".old", L".new"}) fs::remove(OldExe().wstring() + end, ec);
+    fs::remove(InstallDir(OLD_APP_ID), ec);
+}
+
+bool StartInstalledCopy(bool background) {
     const std::wstring exe = InstalledExe().wstring();
-    return Launch(exe, L"\"" + exe + L"\" --wait-for " + std::to_wstring(GetCurrentProcessId()), 0);
+    return Launch(exe, L"\"" + exe + L"\" --wait-for " + std::to_wstring(GetCurrentProcessId()) +
+                           (background ? L" --background" : L""), 0);
 }
 
 void Uninstall() {

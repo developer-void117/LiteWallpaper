@@ -15,9 +15,9 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "FileDescription", "LiteWallpaper"
-      VALUE "ProductName", "LiteWallpaper"
-      VALUE "OriginalFilename", "LiteWallpaper.exe"
+      VALUE "FileDescription", "Livescape"
+      VALUE "ProductName", "Livescape"
+      VALUE "OriginalFilename", "Livescape.exe"
     END
   END
   BLOCK "VarFileInfo"

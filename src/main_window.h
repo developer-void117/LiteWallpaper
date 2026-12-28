@@ -52,6 +52,10 @@ private:
         bool on = false;
         bool enabled = true;
     };
+    // Cards, and everything in Settings, move with the scroll position and are clipped to grid_.
+    bool Scrolls(const Control& c) const {
+        return InGrid(c.look) || (page_ == Page::Settings && c.look != Look::Nav && c.action != Action::Dismiss);
+    }
     struct Theme {
         D2D1_COLOR_F window, sidebar, card, hover, border, text, muted, accent, accent2, onAccent, notice, good;
     };
@@ -73,7 +77,10 @@ private:
     void Add(Control control);
     float ButtonWidth(const Control& control) const;
     void AddRight(float right, float y, std::vector<Control> items);
-    void AddRow(float y, const wchar_t* icon, std::wstring title, std::wstring detail);
+    float AddRow(float y, const wchar_t* icon, std::wstring title, std::wstring detail, std::vector<Control> items);
+    void DrawScrollbar();
+    float NoticeHeight() const;
+    D2D1_RECT_F NoticeBar() const;
     void Paint();
     void PaintWallpapers();
     void PaintSettings();
@@ -103,6 +110,8 @@ private:
     void DrawCard(const Control& control, float lit);
     void Text(const std::wstring& text, IDWriteTextFormat* format, D2D1_RECT_F rect, const D2D1_COLOR_F& color,
               DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
+    void Wrapped(const std::wstring& text, IDWriteTextFormat* format, D2D1_RECT_F rect, const D2D1_COLOR_F& color,
+                 DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
     float Measure(const std::wstring& text, IDWriteTextFormat* format) const;
     void Fill(const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color);
     void Outline(const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color, float width);
@@ -110,6 +119,7 @@ private:
     void Invoke(size_t index);
     void MoveFocus(int step);
     void ScrollTo(float offset);
+    float Dpi() const;
     D2D1_SIZE_F Size() const;
 
     App& app_;
@@ -148,10 +158,17 @@ private:
         D2D1_RECT_F rect;
         const wchar_t* icon;
         std::wstring title, detail;
+        float textBottom;  // Buttons can be below the text.
+        bool twoLines;
     };
     Page page_ = Page::Wallpapers;
     std::vector<Control> controls_;
     std::vector<Row> rows_;
+    bool narrow_ = false;          // The sidebar shows only icons.
+    float side_ = 0;               // Its width.
+    float left_ = 0, right_ = 0;   // Edges of the page, centred in a wide window.
+    float chipLimit_ = 0;          // Where the labels on the preview have to end.
+    float logoDpi_ = 0;
     D2D1_RECT_F hero_{};
     D2D1_RECT_F grid_{};
     float contentHeight_ = 0;

@@ -52,8 +52,8 @@ std::vector<std::wstring> Arguments() {
 }
 
 // Asks a running copy to close and waits until it has.
-void StopRunningCopy() {
-    HWND running = FindWindowW(kControllerClass, nullptr);
+void StopRunningCopy(const wchar_t* controller = kControllerClass) {
+    HWND running = FindWindowW(controller, nullptr);
     if (!running) return;
     DWORD id = 0;
     GetWindowThreadProcessId(running, &id);
@@ -65,7 +65,7 @@ void StopRunningCopy() {
 int Ask(const wchar_t* title, const wchar_t* text, const std::vector<TASKDIALOG_BUTTON>& buttons) {
     TASKDIALOGCONFIG config{sizeof(config)};
     config.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION;
-    config.pszWindowTitle = L"LiteWallpaper";
+    config.pszWindowTitle = L"Livescape";
     config.pszMainInstruction = title;
     config.pszContent = text;
     config.pButtons = buttons.data();
@@ -86,7 +86,7 @@ int Main(HINSTANCE instance) {
         return 0;
     }
     if (has(L"--uninstall")) {
-        const int choice = Ask(L"Uninstall LiteWallpaper?",
+        const int choice = Ask(L"Uninstall Livescape?",
                                L"This removes the app, its shortcuts and its settings. Your videos are kept.",
                                {{IDYES, L"Uninstall"}});
         if (choice == IDYES) {
@@ -101,12 +101,22 @@ int Main(HINSTANCE instance) {
         UniqueHandle old(OpenProcess(SYNCHRONIZE, FALSE, wcstoul(args[i + 1].c_str(), nullptr, 10)));
         if (old) WaitForSingleObject(old.get(), 10000);
         DeleteOldVersion();
+        DeleteOldInstall();
         // Explorer remembers the old file's icon for the shortcuts and taskbar until told.
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     }
 
+    if (RunningOldInstall()) {  // The old app has just updated itself to this one.
+        StopRunningCopy(OLD_APP_ID L".Controller");
+        StopRunningCopy();
+        std::wstring error;
+        if (ReplaceOldInstall(error) && StartInstalledCopy(has(L"--background"))) return 0;
+        CopyOldSettings();
+        Log(L"Could not move over from the old name; running from here");
+    }
+
     if (!RunningInstalledCopy() && !has(L"--portable") && !has(L"--background")) {
-        const int choice = Ask(L"Install LiteWallpaper?",
+        const int choice = Ask(L"Install Livescape?",
                                L"Installing adds a Desktop and Start menu shortcut. It does not need administrator "
                                L"rights, and you can uninstall it from Windows Settings.",
                                {{IDYES, L"Install"}, {IDNO, L"Run once without installing"}});
@@ -114,8 +124,10 @@ int Main(HINSTANCE instance) {
         if (choice == IDYES) {
             StopRunningCopy();
             std::wstring error;
-            const bool installed = Install(error);
-            if (!error.empty()) MessageBoxW(nullptr, error.c_str(), L"LiteWallpaper", MB_OK | MB_ICONWARNING);
+            const bool replaces = OldInstallExists();
+            if (replaces) StopRunningCopy(OLD_APP_ID L".Controller");
+            const bool installed = replaces ? ReplaceOldInstall(error) : Install(error);
+            if (!error.empty()) MessageBoxW(nullptr, error.c_str(), L"Livescape", MB_OK | MB_ICONWARNING);
             if (installed) StartInstalledCopy();
             return installed ? 0 : 1;
         }
@@ -133,7 +145,7 @@ int Main(HINSTANCE instance) {
         return 0;
     }
 
-    Log(L"LiteWallpaper " APP_VERSION L" started");
+    Log(L"Livescape " APP_VERSION L" started");
     int result = 1;
     {
         App app;
@@ -143,7 +155,7 @@ int Main(HINSTANCE instance) {
             Log(L"Startup failed: %lu", GetLastError());
         }
     }
-    Log(L"LiteWallpaper stopped");
+    Log(L"Livescape stopped");
     return result;
 }
 

@@ -32,14 +32,21 @@ constexpr int kMaxDepth = 6;
 
 // Sizes in device-independent pixels.
 constexpr float kSidebar = 196;
-constexpr float kPad = 24;
+constexpr float kSidebarNarrow = 64;  // Only icons.
+constexpr float kNarrow = 820;        // Windows below this width use it.
+constexpr float kColumn = 1320;       // Widest the page gets. Beyond this it is centred.
+constexpr float kSettingsColumn = 1000;
+constexpr float kRoomyWidth = 1880;   // From this size on, everything is drawn larger instead.
+constexpr float kRoomyHeight = 1000;
 constexpr float kButton = 36;
 constexpr float kGap = 8;
 constexpr float kHeroMin = 270;
-constexpr float kHeroMax = 430;    // With several rows of cards below it.
+constexpr float kHeroMax = 520;    // With several rows of cards below it.
 constexpr float kCorner = 30;
 constexpr float kCardGap = 16;
 constexpr float kCardMin = 220;
+constexpr float kCardMax = 520;
+constexpr float kSettingsTop = 70;
 constexpr UINT_PTR kAnimate = 1;
 constexpr UINT_PTR kUsage = 2;
 constexpr UINT_PTR kRetry = 3;
@@ -47,8 +54,8 @@ constexpr UINT kFrameMs = 16;  // About 60 frames per second while something mov
 constexpr float kPill = kButton / 2;  // Fully rounded buttons.
 constexpr float kRow = 68;
 constexpr float kNotice = 44;
-constexpr int kMinWidth = 940;
-constexpr int kMinHeight = 680;
+constexpr int kMinWidth = 560;
+constexpr int kMinHeight = 440;
 
 constexpr wchar_t kIconPictures[] = L"\uE8B9";
 constexpr wchar_t kIconSettings[] = L"\uE713";
@@ -205,7 +212,7 @@ bool MainWindow::Create() {
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY), &mi);
     const RECT& work = mi.rcWork;
-    if (!CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, kClass, L"LiteWallpaper", WS_OVERLAPPEDWINDOW, work.left, work.top, 100, 100, nullptr,
+    if (!CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, kClass, L"Livescape", WS_OVERLAPPEDWINDOW, work.left, work.top, 100, 100, nullptr,
                          nullptr, app_.Instance(), this)) {
         Log(L"Creating the main window failed: %lu", GetLastError());
         return false;
@@ -314,15 +321,25 @@ void MainWindow::OnDrop(HDROP drop) {
         app_.Report(L"That is not an MP4 file. Drop an MP4 to use it as your wallpaper.");
     } else {
         page_ = Page::Wallpapers;
+        scroll_ = 0;
         KillTimer(window_, kUsage);
         app_.Apply(video);
     }
 }
 
+// The monitor's scale, and more in a very large window, so text and buttons do not look lost in it.
+float MainWindow::Dpi() const {
+    RECT r{};
+    GetClientRect(window_, &r);
+    const float dpi = static_cast<float>(GetDpiForWindow(window_));
+    const float zoom = std::min(r.right / kRoomyWidth, r.bottom / kRoomyHeight) * 96 / dpi;
+    return dpi * std::clamp(std::floor(zoom * 20) / 20, 1.0f, 2.2f);  // In steps, so resizing stays calm.
+}
+
 D2D1_SIZE_F MainWindow::Size() const {
     RECT r{};
     GetClientRect(window_, &r);
-    const float scale = 96.0f / GetDpiForWindow(window_);
+    const float scale = 96.0f / Dpi();
     return {r.right * scale, r.bottom * scale};
 }
 
@@ -358,9 +375,25 @@ void MainWindow::AddRight(float right, float y, std::vector<Control> items) {
     }
 }
 
-void MainWindow::AddRow(float y, const wchar_t* icon, std::wstring title, std::wstring detail) {
-    rows_.push_back({{kSidebar + kPad, y, Size().width - kPad, y + kRow - 8}, icon, std::move(title),
-                     std::move(detail)});
+// One setting. Returns the top of the next one. Its buttons go below the text if they leave no room for it.
+float MainWindow::AddRow(float y, const wchar_t* icon, std::wstring title, std::wstring detail,
+                         std::vector<Control> items) {
+    const float gap = items.empty() || items.front().look == Look::Segment ? 0 : kGap;
+    float buttons = -gap;
+    for (const Control& c : items) buttons += ButtonWidth(c) + gap;
+    const float text = right_ - left_ - 68 - 16;
+    const bool stacked = !items.empty() && items.front().look != Look::Toggle && text - buttons - 16 < 260;
+    const float room = stacked || items.empty() ? text : text - buttons - 16;
+    const bool twoLines = Measure(detail, small_.Get()) > room;
+    const float textBottom = y + kRow - 8 + (twoLines ? 16 : 0);
+    const float bottom = stacked ? textBottom + kButton + 10 : textBottom;
+    rows_.push_back({{left_, y, right_, bottom}, icon, std::move(title), std::move(detail), textBottom, twoLines});
+    if (stacked) {
+        AddRight(left_ + 68 + buttons, textBottom - 2, std::move(items));
+    } else if (!items.empty()) {
+        AddRight(right_ - 16, (y + bottom - kButton) / 2, std::move(items));
+    }
+    return bottom + 8;
 }
 
 // The video shown for the current target, for the large preview.
@@ -393,13 +426,19 @@ void MainWindow::LayOut() {
     controls_.clear();
     rows_.clear();
     const D2D1_SIZE_F size = Size();
+    narrow_ = size.width < kNarrow;
+    side_ = narrow_ ? kSidebarNarrow : kSidebar;
+    const float pad = narrow_ ? 16.0f : 24.0f, area = size.width - side_ - 2 * pad;
+    const float column = std::min(area, page_ == Page::Settings ? kSettingsColumn : kColumn);
+    left_ = side_ + pad + (area - column) / 2;
+    right_ = left_ + column;
 
     const auto nav = [&](Action action, float y, const wchar_t* text, const wchar_t* icon, bool on) {
-        Add({action, Look::Nav, {12, y, kSidebar - 12, y + 40}, text, icon, 0, on});
+        Add({action, Look::Nav, {12, y, side_ - 12, y + 40}, text, icon, 0, on});
     };
     nav(Action::ShowWallpapers, 80, L"My wallpapers", kIconPictures, page_ == Page::Wallpapers);
     nav(Action::ShowSettings, 126, L"Settings", kIconSettings, page_ == Page::Settings);
-    nav(Action::Exit, size.height - 84, L"Exit app", kIconExit, false);
+    nav(Action::Exit, size.height - (narrow_ ? 52 : 84), L"Exit app", kIconExit, false);
 
     if (page_ == Page::Wallpapers) {
         LayOutWallpapers();
@@ -407,7 +446,8 @@ void MainWindow::LayOut() {
         LayOutSettings();
     }
     if (!app_.Notice().empty()) {
-        AddRight(size.width - kPad - 6, size.height - kNotice - 7, {{Action::Dismiss, Look::Button, {}, L"Dismiss"}});
+        const D2D1_RECT_F bar = NoticeBar();
+        AddRight(right_ - 6, (bar.top + bar.bottom - kButton) / 2, {{Action::Dismiss, Look::Button, {}, L"Dismiss"}});
     }
 
     focus_ = find(focused);
@@ -421,7 +461,7 @@ void MainWindow::LayOut() {
 
 void MainWindow::LayOutWallpapers() {
     const D2D1_SIZE_F size = Size();
-    const float left = kSidebar + kPad, right = size.width - kPad;
+    const float left = left_, right = right_;
     const std::wstring current = Current();
 
     // Cards: videos in use from elsewhere first, then the folder.
@@ -437,17 +477,28 @@ void MainWindow::LayOutWallpapers() {
     std::copy_if(files_.begin(), files_.end(), std::back_inserter(all),
                  [&](const std::wstring& file) { return !app_.IsHidden(file); });
     const float area = right - left;
-    const int columns = std::max(1, static_cast<int>((area + kCardGap) / (kCardMin + kCardGap)));
-    const float cardWidth = (area - kCardGap * (columns - 1)) / columns;
+    const float notice = app_.Notice().empty() ? 0 : NoticeHeight() + 16;
+    const float cardMin = std::min(kCardMin, (area - kCardGap) / 2);
+    const int count = static_cast<int>(all.size());
+    const int most = std::max(1, static_cast<int>((area + kCardGap) / (cardMin + kCardGap)));
+    const auto widthFor = [&](int n) { return (area - kCardGap * (n - 1)) / n; };
+    const auto rowsFor = [&](int n) { return (count + n - 1) / n; };
+    // What is left for the preview once every row of cards is shown.
+    const auto roomFor = [&](int n) {
+        const int r = std::max(1, rowsFor(n));
+        return size.height - 16 - (18 + kButton + 4 + 12 + r * (widthFor(n) * 5 / 8 + kCardGap) + 4);
+    };
+    const float whole = std::max(180.0f, area * 9 / 16);  // Shows a normal video without cropping.
+    // The largest cards that fit below the whole preview, or else as many as possible in a row.
+    int columns = 1;
+    while (columns < most && (widthFor(columns) > kCardMax || roomFor(columns) < whole)) ++columns;
+    const float cardWidth = widthFor(columns);
     const float cardHeight = cardWidth * 5 / 8;
-    const int rows = (static_cast<int>(all.size()) + columns - 1) / columns;
-
-    // With one row of cards, the preview takes all the space above it.
-    float height = std::clamp(size.height * 0.48f, kHeroMin, kHeroMax);
-    if (rows <= 1) {
-        const float below = 18 + kButton + 4 + 12 + cardHeight + 20 + (app_.Notice().empty() ? 0 : kNotice + 16);
-        height = std::max(kHeroMin, std::min(area * 9 / 16, size.height - 16 - below));
-    }
+    const int rows = rowsFor(columns);
+    const float least = std::min(whole, std::clamp(size.height * 0.42f, 180.0f, kHeroMin));
+    const float height = std::max(least, std::min(whole, rows <= 1 || roomFor(columns) >= whole
+                                                             ? roomFor(columns) - notice
+                                                             : std::clamp(size.height * 0.48f, least, kHeroMax)));
     hero_ = {left, 16, right, 16 + height};
     if (app_.HasWallpaper()) {
         Control pause{Action::Pause, Look::Glass, {}, app_.UserPaused() ? L"Resume" : L"Pause",
@@ -467,6 +518,7 @@ void MainWindow::LayOutWallpapers() {
         }
         AddRight(right - 24, y, std::move(fits));
     }
+    chipLimit_ = right - 20;
     if (app_.Monitors().size() > 1) {
         std::vector<Control> targets{{Action::Target, Look::Segment, {}, L"All monitors", L"", 0,
                                       app_.Target().empty()}};
@@ -474,7 +526,19 @@ void MainWindow::LayOutWallpapers() {
             const Monitor& m = app_.Monitors()[i];
             targets.push_back({Action::Target, Look::Segment, {}, m.name, L"", i + 1, app_.Target() == m.id});
         }
-        AddRight(right - 24, hero_.top + 20, std::move(targets));
+        const auto width = [&] {
+            float sum = 0;
+            for (const Control& c : targets) sum += ButtonWidth(c);
+            return sum;
+        };
+        if (width() > area - 48) {  // Short names in a narrow window.
+            targets[0].text = L"All";
+            for (size_t i = 1; i < targets.size(); ++i) targets[i].text = std::to_wstring(i);
+        }
+        // Next to the status, or below it if there is no room.
+        const bool below = width() + Measure(app_.Status(), small_.Get()) + 42 + 60 > area;
+        chipLimit_ = below ? right - 20 : right - 24 - width() - 16;
+        AddRight(right - 24, hero_.top + (below ? 58 : 20), std::move(targets));
     }
 
     const float bar = hero_.bottom + 18;
@@ -482,8 +546,8 @@ void MainWindow::LayOutWallpapers() {
     AddRight(right, bar, {{noFolder ? Action::ChangeFolder : Action::OpenFolder, Look::Button, {},
                            noFolder ? L"Select folder" : L"Open folder", kIconFolder},
                           {Action::Choose, Look::Primary, {}, L"Select wallpaper", kIconAdd}});
-    grid_ = {kSidebar, bar + kButton + 4, size.width, size.height};
-    if (!app_.Notice().empty()) grid_.bottom -= kNotice + 16;
+    grid_ = {side_, bar + kButton + 4, size.width, size.height};
+    grid_.bottom -= notice;
 
     contentHeight_ = rows * (cardHeight + kCardGap) + 12;
     scroll_ = std::clamp(scroll_, 0.0f, std::max(0.0f, contentHeight_ - (grid_.bottom - grid_.top)));
@@ -520,12 +584,10 @@ void MainWindow::LayOutWallpapers() {
 }
 
 void MainWindow::LayOutSettings() {
-    const float right = Size().width - kPad - 16;
-    float y = 80;
+    const size_t first = controls_.size();
+    float y = 80 - scroll_;
     const auto row = [&](const wchar_t* icon, const wchar_t* title, std::wstring detail, std::vector<Control> items) {
-        AddRow(y, icon, title, std::move(detail));
-        AddRight(right, y + (kRow - 8 - kButton) / 2, std::move(items));
-        y += kRow;
+        y = AddRow(y, icon, title, std::move(detail), std::move(items));
     };
     row(kIconPower, L"Start with Windows", L"Bring your wallpaper back when you sign in",
         {{Action::Startup, Look::Toggle, {}, L"", L"", 0, StartsWithWindows()}});
@@ -567,7 +629,24 @@ void MainWindow::LayOutSettings() {
     update.enabled = !app_.UpdateBusy();
     row(kIconUpdate, L"Updates", L"You have version " APP_VERSION L". The app only goes online when you click this.",
         {update});
-    AddRow(y, kIconUsage, L"Usage right now", usage_.empty() ? L"Measuring\u2026" : usage_);
+    y = AddRow(y, kIconUsage, L"Usage right now", usage_.empty() ? L"Measuring\u2026" : usage_, {});
+
+    // Scrolls when the window is too short for every setting.
+    grid_ = {side_, kSettingsTop, Size().width, Size().height - (app_.Notice().empty() ? 0 : NoticeHeight() + 16)};
+    contentHeight_ = y + scroll_ - kSettingsTop + 8;
+    const float wanted = scroll_;
+    scroll_ = std::clamp(scroll_, 0.0f, std::max(0.0f, contentHeight_ - (grid_.bottom - grid_.top)));
+    if (const float move = wanted - scroll_; move != 0) {
+        for (size_t i = first; i < controls_.size(); ++i) {
+            controls_[i].rect.top += move;
+            controls_[i].rect.bottom += move;
+        }
+        for (Row& r : rows_) {
+            r.rect.top += move;
+            r.rect.bottom += move;
+            r.textBottom += move;
+        }
+    }
 }
 
 // CPU and RAM of this app, measured every two seconds while Settings is showing.
@@ -597,7 +676,7 @@ void MainWindow::UpdateUsage() {
 // ---------------------------------------------------------------- drawing
 
 bool MainWindow::CreateTarget() {
-    if (target_ && accent_) return true;
+    if (target_ && accent_ && logoDpi_ == Dpi()) return true;
     const auto gradient = [&](D2D1_COLOR_F from, D2D1_COLOR_F to, ComPtr<ID2D1LinearGradientBrush>& out) {
         const D2D1_GRADIENT_STOP stops[] = {{0, from}, {1, to}};
         ComPtr<ID2D1GradientStopCollection> collection;
@@ -621,7 +700,8 @@ bool MainWindow::CreateTarget() {
     };
     // The app icon, at the exact pixel size it is drawn.
     const auto logo = [&] {
-        const int pixels = MulDiv(36, static_cast<int>(GetDpiForWindow(window_)), 96);
+        logoDpi_ = Dpi();
+        const int pixels = static_cast<int>(std::lround(36 * logoDpi_ / 96));
         HICON icon = nullptr;
         ComPtr<IWICImagingFactory> wic;
         ComPtr<IWICBitmap> source;
@@ -634,7 +714,10 @@ bool MainWindow::CreateTarget() {
         }
         if (icon) DestroyIcon(icon);
     };
-    if (target_) return brushes();
+    if (target_) {
+        if (logoDpi_ != Dpi()) logo();
+        return brushes();
+    }
     const bool ok = CreateDevices() &&
            Ok(target_->CreateSolidColorBrush(theme_.text, &brush_), L"CreateSolidColorBrush") &&
                     brushes() && light() &&
@@ -684,7 +767,7 @@ bool MainWindow::BeginFrame(ComPtr<ID2D1DeviceContext>& frame) {
     }
     POINT at{};
     if (!Ok(surface_->BeginDraw(nullptr, IID_PPV_ARGS(&frame), &at), L"BeginDraw for the window")) return false;
-    const float dpi = static_cast<float>(GetDpiForWindow(window_));
+    const float dpi = Dpi();
     frame->SetDpi(dpi, dpi);
     origin_ = {at.x * 96 / dpi, at.y * 96 / dpi};
     return true;
@@ -714,6 +797,23 @@ void MainWindow::Text(const std::wstring& text, IDWriteTextFormat* format, D2D1_
     format->SetTextAlignment(align);
     target_->DrawText(text.c_str(), static_cast<UINT32>(text.size()), format, rect, brush_.Get(),
                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void MainWindow::Wrapped(const std::wstring& text, IDWriteTextFormat* format, D2D1_RECT_F rect,
+                         const D2D1_COLOR_F& color, DWRITE_TEXT_ALIGNMENT align) {
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    Text(text, format, rect, color, align);
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+}
+
+// A notice that does not fit on one line gets a second one.
+float MainWindow::NoticeHeight() const {
+    return Measure(app_.Notice(), body_.Get()) > right_ - left_ - 130 ? kNotice + 18 : kNotice;
+}
+
+D2D1_RECT_F MainWindow::NoticeBar() const {
+    const float bottom = Size().height - 12;
+    return {left_, bottom - NoticeHeight(), right_, bottom};
 }
 
 ComPtr<ID2D1Bitmap> MainWindow::Upload(Thumbnail& t) {
@@ -828,9 +928,9 @@ void MainWindow::PaintBackdrop() {
     if (backdropBefore_ && t < 1) target_->DrawBitmap(backdropBefore_.Get(), all, ambience_ * (1 - t));
     if (backdrop_) target_->DrawBitmap(backdrop_.Get(), all, ambience_ * t);
     brush_->SetColor(theme_.sidebar);
-    target_->FillRectangle({0, 0, kSidebar, size.height}, brush_.Get());
+    target_->FillRectangle({0, 0, side_, size.height}, brush_.Get());
     brush_->SetColor(theme_.border);
-    target_->DrawLine({kSidebar, 0}, {kSidebar, size.height}, brush_.Get(), 1);
+    target_->DrawLine({side_, 0}, {side_, size.height}, brush_.Get(), 1);
 }
 
 float MainWindow::Lit(size_t index) const {
@@ -1006,9 +1106,11 @@ void MainWindow::DrawControl(size_t index) {
         }
         case Look::Nav:
             if (lit > 0) Fill(c.rect, 10, Fade(theme_.hover, lit * (c.on ? 0.4f : 0.9f)));
-            Text(c.icon, icon_.Get(), {c.rect.left + 16, c.rect.top, c.rect.left + 40, c.rect.bottom},
-                 c.on ? theme_.accent : Mix(theme_.muted, theme_.text, lit));
-            Text(c.text, body_.Get(), {c.rect.left + 46, c.rect.top, c.rect.right - 8, c.rect.bottom}, theme_.text);
+            Text(c.icon, icon_.Get(),
+                 narrow_ ? c.rect : D2D1_RECT_F{c.rect.left + 16, c.rect.top, c.rect.left + 40, c.rect.bottom},
+                 c.on ? theme_.accent : Mix(theme_.muted, theme_.text, lit),
+                 narrow_ ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
+            if (!narrow_) Text(c.text, body_.Get(), {c.rect.left + 46, c.rect.top, c.rect.right - 8, c.rect.bottom}, theme_.text);
             break;
         case Look::Toggle: {
             const auto it = switched_.find(static_cast<int>(c.action) * 1000 + static_cast<int>(c.index));
@@ -1104,9 +1206,9 @@ void MainWindow::PaintHero() {
     const D2D1_COLOR_F dot = app_.Playing() ? Rgb(0x5BE49B) : Rgb(0xFFC66B);
     const float next = Chip(hero_.left + 20, hero_.top + 20, app_.Status(), &dot);
     if (const Player* player = app_.Showing(shown_)) {
-        Chip(next + kGap, hero_.top + 20,
-             std::to_wstring(player->output.cx) + L" \u00D7 " + std::to_wstring(player->output.cy) + L"  \u00B7  " +
-                 std::to_wstring(std::lround(player->rate)) + L" fps");
+        const std::wstring video = std::to_wstring(player->output.cx) + L" \u00D7 " + std::to_wstring(player->output.cy) +
+                                   L"  \u00B7  " + std::to_wstring(std::lround(player->rate)) + L" fps";
+        if (next + kGap + Measure(video, small_.Get()) + 28 <= chipLimit_) Chip(next + kGap, hero_.top + 20, video);
     }
 }
 
@@ -1128,7 +1230,7 @@ void MainWindow::PaintWallpapers() {
     PaintHero();
     DrawSlider(Action::Fit);
     DrawSlider(Action::Target);
-    const float left = kSidebar + kPad, right = Size().width - kPad;
+    const float left = left_, right = right_;
     size_t count = 0;
     float limit = right;
     for (const Control& c : controls_) {
@@ -1146,28 +1248,33 @@ void MainWindow::PaintWallpapers() {
         const Control& c = controls_[i];
         if (InGrid(c.look) && c.rect.bottom >= grid_.top && c.rect.top <= grid_.bottom) DrawControl(i);
     }
-    const float view = grid_.bottom - grid_.top;
     if (count == 0) {
         const float mid = (grid_.top + grid_.bottom) / 2;
         Text(kIconPictures, bigIcon_.Get(), {left, mid - 66, right, mid - 30}, theme_.muted, DWRITE_TEXT_ALIGNMENT_CENTER);
         Text(L"No wallpapers here yet", heading_.Get(), {left, mid - 24, right, mid}, theme_.text,
              DWRITE_TEXT_ALIGNMENT_CENTER);
-        Text(app_.Config().folder.empty() ? L"Drop an MP4 file here, select a wallpaper, or select a folder of MP4 files."
+        Wrapped(app_.Config().folder.empty() ? L"Drop an MP4 file here, select a wallpaper, or select a folder of MP4 files."
                                           : L"Drop an MP4 file here, select a wallpaper, or put MP4 files in your folder.",
-             body_.Get(), {left, mid + 2, right, mid + 26},
+             body_.Get(), {left, mid + 2, right, mid + (right - left < 600 ? 44 : 26)},
              theme_.muted, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
+    DrawScrollbar();
+    target_->PopAxisAlignedClip();
+}
+
+void MainWindow::DrawScrollbar() {
+    const float view = grid_.bottom - grid_.top;
     if (contentHeight_ > view) {
         const float thumb = std::max(32.0f, view * view / contentHeight_);
         const float top = grid_.top + (view - thumb) * scroll_ / (contentHeight_ - view);
         const float edge = Size().width;
         Fill({edge - 11, top, edge - 6, top + thumb}, 2.5f, theme_.muted);
     }
-    target_->PopAxisAlignedClip();
 }
 
 void MainWindow::PaintSettings() {
-    Text(L"Settings", title_.Get(), {kSidebar + kPad, 20, Size().width - kPad, 60}, theme_.text);
+    Text(L"Settings", title_.Get(), {left_, 20, right_, 60}, theme_.text);
+    target_->PushAxisAlignedClip(grid_, D2D1_ANTIALIAS_MODE_ALIASED);
     for (size_t i = 0; i < rows_.size(); ++i) {
         const Row& row = rows_[i];
         const bool hot = hotRow_ == static_cast<int>(i);
@@ -1175,25 +1282,34 @@ void MainWindow::PaintSettings() {
         Outline(row.rect, 14, hot ? Fade(theme_.accent, 0.45f) : theme_.border, 1);
         float limit = row.rect.right - 16;
         for (const Control& c : controls_) {
-            if (c.rect.top > row.rect.top && c.rect.bottom < row.rect.bottom && c.rect.left > row.rect.left) {
+            if (c.rect.top > row.rect.top && c.rect.bottom < row.textBottom && c.rect.left > row.rect.left) {
                 limit = std::min(limit, c.rect.left - 16);
             }
         }
-        const float mid = (row.rect.top + row.rect.bottom) / 2;
+        const float mid = (row.rect.top + row.textBottom) / 2;
         const D2D1_RECT_F tile{row.rect.left + 14, mid - 19, row.rect.left + 52, mid + 19};
         FillAccent(tile, 10, 0.22f);
         Text(row.icon, icon_.Get(), tile, theme_.accent, DWRITE_TEXT_ALIGNMENT_CENTER);
         Text(row.title, body_.Get(), {row.rect.left + 68, row.rect.top + 12, limit, row.rect.top + 32}, theme_.text);
-        Text(row.detail, small_.Get(), {row.rect.left + 68, row.rect.top + 33, limit, row.rect.top + 51},
-             theme_.muted);
+        const D2D1_RECT_F detail{row.rect.left + 68, row.rect.top + 33, limit, row.textBottom - 9};
+        if (row.twoLines) {
+            Wrapped(row.detail, small_.Get(), detail, theme_.muted);
+        } else {
+            Text(row.detail, small_.Get(), detail, theme_.muted);
+        }
     }
     DrawSlider(Action::Power);
+    for (size_t i = 0; i < controls_.size(); ++i) {
+        if (Scrolls(controls_[i])) DrawControl(i);
+    }
+    DrawScrollbar();
+    target_->PopAxisAlignedClip();
 }
 
 // On the Settings page the big preview is out of view, so the sidebar shows a small one.
 void MainWindow::PaintNowPlaying() {
     ID2D1Bitmap* bitmap = shown_.empty() ? nullptr : Bitmap(shown_);
-    if (!bitmap) return;
+    if (!bitmap || narrow_ || Size().height < 430) return;
     const float t = Ease(enter_), bottom = Size().height - 100;
     const D2D1_RECT_F picture{16, bottom - 128, kSidebar - 16, bottom - 128 + (kSidebar - 32) * 9 / 16};
     Shadow(picture, 12, 0.30f * t);
@@ -1214,11 +1330,14 @@ void MainWindow::Paint() {
         target_.Swap(frame);  // Everything drawn below goes to this frame.
         Move(0);
         PaintBackdrop();
-        const D2D1_RECT_F logo{18, 18, 54, 54};
+        const float inset = narrow_ ? 14.0f : 18.0f;
+        const D2D1_RECT_F logo{inset, 18, inset + 36, 54};
         if (logo_) target_->DrawBitmap(logo_.Get(), logo);
-        Text(L"LiteWallpaper", heading_.Get(), {64, 18, kSidebar - 8, 54}, theme_.text);
-        Text(L"Version " APP_VERSION, small_.Get(), {26, size.height - 38, kSidebar - 8, size.height - 16},
-             theme_.muted);
+        if (!narrow_) {
+            Text(L"Livescape", heading_.Get(), {64, 18, kSidebar - 8, 54}, theme_.text);
+            Text(L"Version " APP_VERSION, small_.Get(), {26, size.height - 38, kSidebar - 8, size.height - 16},
+                 theme_.muted);
+        }
 
         // A new page slides up into place.
         Move(18 * (1 - Ease(enter_)));
@@ -1229,21 +1348,21 @@ void MainWindow::Paint() {
         }
         for (size_t i = 0; i < controls_.size(); ++i) {
             const Control& c = controls_[i];
-            if (!InGrid(c.look) && c.look != Look::Nav && c.action != Action::Dismiss) DrawControl(i);
+            if (!Scrolls(c) && c.look != Look::Nav && c.action != Action::Dismiss) DrawControl(i);
         }
         Move(0);
         if (!app_.Notice().empty()) {
-            const D2D1_RECT_F bar{kSidebar + kPad, size.height - kNotice - 12, size.width - kPad, size.height - 12};
+            const D2D1_RECT_F bar = NoticeBar();
             Fill(bar, 8, app_.NoticeIsGood() ? theme_.good : theme_.notice);
             float limit = bar.right;
             for (const Control& c : controls_) {
                 if (c.action == Action::Dismiss) limit = c.rect.left - 12;
             }
-            Text(app_.Notice(), body_.Get(), {bar.left + 16, bar.top, limit, bar.bottom}, theme_.text);
+            Wrapped(app_.Notice(), body_.Get(), {bar.left + 16, bar.top, limit, bar.bottom}, theme_.text);
         }
         if (nav_ >= 0) {
-            FillAccent({12, nav_, kSidebar - 12, nav_ + 40}, 10, 0.24f);
-            Outline({12, nav_, kSidebar - 12, nav_ + 40}, 10, Fade(theme_.accent, 0.28f), 1);
+            FillAccent({12, nav_, side_ - 12, nav_ + 40}, 10, 0.24f);
+            Outline({12, nav_, side_ - 12, nav_ + 40}, 10, Fade(theme_.accent, 0.28f), 1);
             FillAccent({12, nav_ + 10, 16, nav_ + 30}, 2, 1);
         }
         if (page_ == Page::Settings) PaintNowPlaying();
@@ -1290,7 +1409,7 @@ constexpr int kTextIds = 1000000;  // Items that are only text, above every cont
 
 std::vector<AccessibleItem> MainWindow::AccessibleItems() const {
     std::vector<AccessibleItem> items;
-    const float scale = GetDpiForWindow(window_) / 96.0f;
+    const float scale = Dpi() / 96.0f;
     const auto place = [&](const D2D1_RECT_F& r) {
         RECT out{std::lround(r.left * scale), std::lround(r.top * scale), std::lround(r.right * scale),
                  std::lround(r.bottom * scale)};
@@ -1302,7 +1421,7 @@ std::vector<AccessibleItem> MainWindow::AccessibleItems() const {
         items.push_back({textId++, AccessibleItem::Kind::Text, name, place(r)});
     };
     if (!app_.Notice().empty()) {
-        text(app_.Notice(), {kSidebar + kPad, Size().height - kNotice - 12, Size().width - kPad, Size().height - 12});
+        text(app_.Notice(), NoticeBar());
     }
     if (page_ == Page::Wallpapers) {
         const std::wstring current = Current();
@@ -1327,7 +1446,7 @@ std::vector<AccessibleItem> MainWindow::AccessibleItems() const {
         item.enabled = c.enabled;
         item.focused = focus_ == static_cast<int>(i);
         item.on = c.on;
-        item.offscreen = InGrid(c.look) && (c.rect.bottom <= grid_.top || c.rect.top >= grid_.bottom);
+        item.offscreen = Scrolls(c) && (c.rect.bottom <= grid_.top || c.rect.top >= grid_.bottom);
         items.push_back(std::move(item));
     }
     return items;
@@ -1348,11 +1467,11 @@ void MainWindow::AccessibleFocus(int id) {
 // ---------------------------------------------------------------- input
 
 int MainWindow::HitTest(LPARAM position) const {
-    const float scale = 96.0f / GetDpiForWindow(window_);
+    const float scale = 96.0f / Dpi();
     const float x = GET_X_LPARAM(position) * scale, y = GET_Y_LPARAM(position) * scale;
     for (size_t i = controls_.size(); i-- > 0;) {  // Backwards: a button on a card comes after the card.
         const Control& c = controls_[i];
-        if (InGrid(c.look) && !Contains(grid_, x, y)) continue;
+        if (Scrolls(c) && !Contains(grid_, x, y)) continue;
         if (Contains(c.rect, x, y)) return static_cast<int>(i);
     }
     return -1;
@@ -1365,6 +1484,7 @@ void MainWindow::Invoke(size_t index) {
         case Action::ShowWallpapers:
         case Action::ShowSettings:
             page_ = c.action == Action::ShowSettings ? Page::Settings : Page::Wallpapers;
+            scroll_ = 0;
             enter_ = motion_ ? 0.0f : 1.0f;
             if (page_ == Page::Settings) {
                 usage_.clear();
@@ -1390,7 +1510,7 @@ void MainWindow::Invoke(size_t index) {
         case Action::Shortcut: return app_.SetShortcut(!c.on);
         case Action::Battery: return app_.SetPauseOnBattery(!c.on);
         case Action::PauseApps: {
-            const float scale = GetDpiForWindow(window_) / 96.0f;
+            const float scale = Dpi() / 96.0f;
             POINT at{std::lround(c.rect.right * scale), std::lround((c.rect.bottom + 4) * scale)};
             ClientToScreen(window_, &at);
             return app_.ChoosePauseApps(window_, at);
@@ -1417,7 +1537,7 @@ void MainWindow::SetFocusTo(int index) {
     showFocus_ = true;
     accessibility_.FocusMoved(static_cast<int>(controls_[index].action) * 1000 +
                               static_cast<int>(controls_[index].index));
-    if (InGrid(controls_[index].look)) {
+    if (Scrolls(controls_[index])) {
         const D2D1_RECT_F r = controls_[index].rect;
         if (r.top < grid_.top + 4) ScrollTo(scroll_ - (grid_.top + 4 - r.top));
         if (r.bottom > grid_.bottom - 4) ScrollTo(scroll_ + r.bottom - grid_.bottom + 4);
@@ -1467,11 +1587,11 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 tracking_ = TrackMouseEvent(&track) != 0;
             }
             const int hot = HitTest(lParam);
-            const float scale = 96.0f / GetDpiForWindow(window_);
+            const float scale = 96.0f / Dpi();
             cursor_ = {GET_X_LPARAM(lParam) * scale, GET_Y_LPARAM(lParam) * scale};
             int row = -1;
             for (size_t i = 0; page_ == Page::Settings && i < rows_.size(); ++i) {
-                if (Contains(rows_[i].rect, cursor_.x, cursor_.y)) row = static_cast<int>(i);
+                if (Contains(grid_, cursor_.x, cursor_.y) && Contains(rows_[i].rect, cursor_.x, cursor_.y)) row = static_cast<int>(i);
             }
             if (row != hotRow_) {
                 hotRow_ = row;
@@ -1504,7 +1624,7 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_MOUSEWHEEL:
-            if (page_ == Page::Wallpapers) ScrollTo(scroll_ - GET_WHEEL_DELTA_WPARAM(wParam) / static_cast<float>(WHEEL_DELTA) * 90);
+            ScrollTo(scroll_ - GET_WHEEL_DELTA_WPARAM(wParam) / static_cast<float>(WHEEL_DELTA) * 90);
             return 0;
         case WM_KEYDOWN:
             switch (wParam) {

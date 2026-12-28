@@ -214,7 +214,7 @@ void Accessibility::FocusMoved(int id) {
 void Accessibility::Announce(const std::wstring& text) {
     if (!used_ || !UiaClientsAreListening()) return;
     const auto root = Make<Provider>(host_, kRoot);
-    BSTR message = SysAllocString(text.c_str()), activity = SysAllocString(L"LiteWallpaper.Message");
+    BSTR message = SysAllocString(text.c_str()), activity = SysAllocString(L"Livescape.Message");
     if (root && message && activity) {
         UiaRaiseNotificationEvent(root.Get(), NotificationKind_Other, NotificationProcessing_ImportantMostRecent,
                                   message, activity);

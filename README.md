@@ -1,8 +1,8 @@
-# LiteWallpaper
+# Livescape
 
 Plays a looping, silent video behind your Windows 11 desktop icons, using as little CPU, GPU and RAM as possible. Written in C++20 and Win32.
 
-**[Download LiteWallpaper.exe](https://github.com/developer-void117/LiteWallpaper/releases/latest/download/LiteWallpaper.exe)**
+**[Download Livescape.exe](https://github.com/developer-void117/LiteWallpaper/releases/latest/download/Livescape.exe)**
 
 Open the file and choose **Install**. That adds a Desktop and Start menu shortcut and needs no administrator rights. The file is not code-signed, so Windows may show a warning: choose **More info**, then **Run anyway**.
 
@@ -31,7 +31,7 @@ A video with more pixels than your monitor wastes power, so the app makes a copy
 - **Balanced** (default): makes a copy if the video is larger than your monitor.
 - **Lowest:** also limits videos to about 30 fps.
 
-A 12-second 4K clip took about 4 seconds to convert. Copies are kept in `%LOCALAPPDATA%\LiteWallpaper\optimized`, up to about 1 GB in total, and the oldest are deleted first. Very long videos are played as they are.
+A 12-second 4K clip took about 4 seconds to convert. Copies are kept in `%LOCALAPPDATA%\Livescape\optimized`, up to about 1 GB in total, and the oldest are deleted first. Very long videos are played as they are.
 
 ## Measured usage
 
@@ -58,6 +58,6 @@ With the 4K video, the whole graphics card drew about 31 W in 0.3.0 and 22 W wit
 
 ## Build
 
-Needs Visual Studio 2022 Build Tools with the C++ x64 tools, a Windows 11 SDK and CMake. Run `build.cmd`, which creates `build\LiteWallpaper.exe`. Options: `--portable` skips the install question, `--background` starts without the window, `--exit` closes a running copy.
+Needs Visual Studio 2022 Build Tools with the C++ x64 tools, a Windows 11 SDK and CMake. Run `build.cmd`, which creates `build\Livescape.exe`. Options: `--portable` skips the install question, `--background` starts without the window, `--exit` closes a running copy.
 
-Settings, thumbnails (up to 20 MB), the smaller copies and a small log are in `%LOCALAPPDATA%\LiteWallpaper`. `python tools/make_icon.py` redraws the icon.
+Settings, thumbnails (up to 20 MB), the smaller copies and a small log are in `%LOCALAPPDATA%\Livescape`. `python tools/make_icon.py` redraws the icon.

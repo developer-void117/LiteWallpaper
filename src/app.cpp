@@ -96,7 +96,7 @@ bool App::Start(HINSTANCE instance, bool background) {
     if (!RegisterClassExW(&wc)) return false;
 
     // A hidden top-level window: message-only windows do not get broadcasts such as TaskbarCreated.
-    controller_ = CreateWindowExW(WS_EX_TOOLWINDOW, kControllerClass, L"LiteWallpaper", WS_POPUP, 0, 0, 0, 0, nullptr,
+    controller_ = CreateWindowExW(WS_EX_TOOLWINDOW, kControllerClass, L"Livescape", WS_POPUP, 0, 0, 0, 0, nullptr,
                                   nullptr, instance, nullptr);
     if (!controller_) return false;
 
@@ -828,8 +828,8 @@ void App::OnUpdateResult(std::unique_ptr<UpdateResult> result) {
             const TASKDIALOG_BUTTON buttons[] = {{IDOK, L"Update and restart"}};
             TASKDIALOGCONFIG config{sizeof(config)};
             config.hwndParent = Owner();
-            config.pszWindowTitle = L"LiteWallpaper";
-            config.pszMainInstruction = L"Update LiteWallpaper?";
+            config.pszWindowTitle = L"Livescape";
+            config.pszMainInstruction = L"Update Livescape?";
             config.pszContent = text.c_str();
             config.cButtons = 1;
             config.pButtons = buttons;
@@ -846,7 +846,7 @@ void App::OnUpdateResult(std::unique_ptr<UpdateResult> result) {
             if (StartUpdatedApp()) {
                 Exit();
             } else {
-                Report(L"The update is installed. Close and reopen LiteWallpaper to use it.");
+                Report(L"The update is installed. Close and reopen Livescape to use it.");
             }
             break;
     }
@@ -861,7 +861,7 @@ void App::AddTrayIcon() {
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     data.uCallbackMessage = WM_APP_TRAY;
     data.hIcon = trayIcon_;
-    wcscpy_s(data.szTip, L"LiteWallpaper");
+    wcscpy_s(data.szTip, L"Livescape");
     if (!Shell_NotifyIconW(NIM_ADD, &data)) {
         Log(L"Adding the tray icon failed");
         return;
@@ -872,7 +872,7 @@ void App::AddTrayIcon() {
 }
 
 void App::UpdateTray() {
-    const std::wstring tip = L"LiteWallpaper\n" + Status();
+    const std::wstring tip = L"Livescape\n" + Status();
     if (exiting_ || tip == trayTip_) return;
     trayTip_ = tip;
     NOTIFYICONDATAW data{sizeof(data)};
@@ -889,7 +889,7 @@ void App::Balloon(const std::wstring& text) {
     data.uID = kTrayId;
     data.uFlags = NIF_INFO;
     data.dwInfoFlags = NIIF_NONE;
-    wcscpy_s(data.szInfoTitle, L"LiteWallpaper");
+    wcscpy_s(data.szInfoTitle, L"Livescape");
     wcsncpy_s(data.szInfo, text.c_str(), _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &data);
 }

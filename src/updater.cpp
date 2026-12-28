@@ -3,8 +3,10 @@
 #include <bcrypt.h>
 #include <winhttp.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
+#include <iterator>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -17,7 +19,8 @@
 namespace {
 
 constexpr wchar_t kApiPath[] = L"/repos/" UPDATE_REPO L"/releases/latest";
-constexpr wchar_t kDownloadPrefix[] = L"https://github.com/" UPDATE_REPO L"/releases/download/";
+constexpr const wchar_t* kDownloadPrefixes[] = {L"https://github.com/" UPDATE_REPO L"/releases/download/",
+                                                L"https://github.com/developer-void117/Livescape/releases/download/"};
 constexpr size_t kMaxReply = 2 * 1024 * 1024;
 constexpr size_t kMaxExe = 64 * 1024 * 1024;
 
@@ -28,7 +31,7 @@ using Internet = std::unique_ptr<void, InternetCloser>;
 
 // Returns the HTTP status, or 0 if there was no usable answer.
 DWORD Get(const std::wstring& host, const std::wstring& path, size_t limit, std::string& body) {
-    Internet session(WinHttpOpen(L"LiteWallpaper", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0));
+    Internet session(WinHttpOpen(L"Livescape", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0));
     if (!session) return 0;
     WinHttpSetTimeouts(session.get(), 10000, 10000, 15000, 30000);
     Internet connection(WinHttpConnect(session.get(), host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
@@ -106,7 +109,9 @@ UpdateResult Check() {
             if (digest.starts_with(L"sha256:")) r.sha256 = digest.substr(7);
         }
     }
-    if (!r.url.starts_with(kDownloadPrefix) || r.sha256.size() != 64) {
+    const bool ours = std::any_of(std::begin(kDownloadPrefixes), std::end(kDownloadPrefixes),
+                                  [&](const wchar_t* prefix) { return r.url.starts_with(prefix); });
+    if (!ours || r.sha256.size() != 64) {
         return Failure(L"Version " + r.version + L" has no file this app can check and install.");
     }
     r.kind = UpdateResult::Kind::Available;
