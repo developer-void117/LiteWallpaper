@@ -1,0 +1,30 @@
+#pragma once
+#include <map>
+#include <string>
+
+enum class Fit { Fill, Fit, Stretch };
+
+struct Settings {
+    std::wstring video;                              // Shown on every monitor without its own entry.
+    std::map<std::wstring, std::wstring> perMonitor;  // Monitor id -> video.
+    Fit fit = Fit::Fill;
+    bool pauseOnBattery = true;
+    bool pauseWhenCovered = true;  // Only changeable in the file.
+    bool trayHintShown = false;
+    std::wstring folder;
+
+    static Settings Load();
+    bool Save() const;
+
+    // The video a monitor should show, or empty for none.
+    std::wstring VideoFor(const std::wstring& monitorId) const;
+};
+
+// Videos\LiteWallpaper.
+std::wstring DefaultFolder();
+
+// The "start with Windows" entry under HKCU\...\Run.
+bool StartsWithWindows();
+bool SetStartWithWindows(bool enabled);
+// Points an existing entry at this exe if the file was moved.
+void RefreshStartEntry();

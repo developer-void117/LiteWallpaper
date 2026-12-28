@@ -1,229 +1,152 @@
-// LiteWallpaper, stage 1: a solid colour behind the desktop icons.
 #include <windows.h>
+#include <commctrl.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <cwchar>
+#include <string>
+#include <vector>
 
-#include "desktop.h"
+#include "app.h"
+#include "install.h"
 #include "log.h"
+#include "util.h"
+
+std::wstring Widen(const std::string& utf8) {
+    std::wstring out(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                                                             nullptr, 0)), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(),
+                        static_cast<int>(out.size()));
+    return out;
+}
+
+std::string Narrow(const std::wstring& text) {
+    std::string out(static_cast<size_t>(WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                                            nullptr, 0, nullptr, nullptr)), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(),
+                        static_cast<int>(out.size()), nullptr, nullptr);
+    return out;
+}
+
+std::wstring ExePath() {
+    static const std::wstring path = [] {
+        std::wstring buffer(32768, L'\0');
+        buffer.resize(GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size())));
+        buffer.shrink_to_fit();
+        return buffer;
+    }();
+    return path;
+}
 
 namespace {
 
-constexpr wchar_t kControllerClass[] = L"LiteWallpaper.Controller";
-constexpr wchar_t kWallpaperClass[] = L"LiteWallpaper.Surface";
-constexpr wchar_t kMutexName[] = L"Local\\LiteWallpaper.Instance";
-
-constexpr UINT_PTR kAttachTimer = 1;
-constexpr UINT kAttachDelayMs = 500;
-constexpr int kMaxAttachAttempts = 60;  // Explorer can take a while to come back.
-
-UINT g_taskbarCreated = 0;
-
-class App {
-public:
-    bool Start(HINSTANCE instance);
-    int Run();
-
-private:
-    static LRESULT CALLBACK ControllerProc(HWND, UINT, WPARAM, LPARAM);
-    static LRESULT CALLBACK WallpaperProc(HWND, UINT, WPARAM, LPARAM);
-
-    void ScheduleAttach();
-    void OnAttachTimer();
-    bool Attach();
-    void Detach();
-
-    HINSTANCE instance_ = nullptr;
-    HWND controller_ = nullptr;
-    HWND wallpaper_ = nullptr;
-    DesktopHost host_;
-    int attempts_ = 0;
-    bool exiting_ = false;
-};
-
-App g_app;
-
-bool App::Start(HINSTANCE instance) {
-    instance_ = instance;
-    g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
-
-    WNDCLASSEXW wc{sizeof(wc)};
-    wc.hInstance = instance;
-    wc.lpfnWndProc = ControllerProc;
-    wc.lpszClassName = kControllerClass;
-    if (!RegisterClassExW(&wc)) return false;
-
-    wc.lpfnWndProc = WallpaperProc;
-    wc.lpszClassName = kWallpaperClass;
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    if (!RegisterClassExW(&wc)) return false;
-
-    // A hidden top-level window: message-only windows do not get broadcasts such as TaskbarCreated.
-    controller_ = CreateWindowExW(WS_EX_TOOLWINDOW, kControllerClass, L"LiteWallpaper", WS_POPUP, 0, 0, 0, 0, nullptr,
-                                  nullptr, instance, nullptr);
-    if (!controller_) return false;
-
-    if (!Attach()) ScheduleAttach();
-    return true;
-}
-
-int App::Run() {
-    MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-    return static_cast<int>(msg.wParam);
-}
-
-void App::ScheduleAttach() {
-    if (exiting_) return;
-    attempts_ = 0;
-    SetTimer(controller_, kAttachTimer, kAttachDelayMs, nullptr);
-}
-
-void App::OnAttachTimer() {
-    if (Attach()) {
-        KillTimer(controller_, kAttachTimer);
-    } else if (++attempts_ >= kMaxAttachAttempts) {
-        KillTimer(controller_, kAttachTimer);
-        Log(L"Gave up looking for the desktop; will try again when Explorer restarts");
-    }
-}
-
-bool App::Attach() {
-    const DesktopHost host = FindDesktopHost();
-    if (!host) return false;
-
-    if (wallpaper_ && GetAncestor(wallpaper_, GA_PARENT) != host.parent) Detach();
-    host_ = host;
-    if (!wallpaper_) {
-        // Layered at full opacity: Progman has no redirection surface of its own on newer
-        // Windows 11 builds, so a plain child would not be drawn.
-        wallpaper_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY, kWallpaperClass, L"",
-                                     WS_CHILD | WS_DISABLED | WS_CLIPSIBLINGS, 0, 0, 0, 0, host.parent, nullptr,
-                                     instance_, nullptr);
-        if (!wallpaper_) {
-            Log(L"Creating the wallpaper window failed: %lu", GetLastError());
-            return false;
-        }
-        if (!SetLayeredWindowAttributes(wallpaper_, 0, 255, LWA_ALPHA)) {
-            Log(L"SetLayeredWindowAttributes failed: %lu", GetLastError());
-        }
-    }
-
-    MONITORINFO mi{sizeof(mi)};
-    if (!GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi)) return false;
-    if (!PlaceWallpaper(host_, wallpaper_, mi.rcMonitor)) return false;
-
-    Log(L"Attached: layout=%s parent=%p icons=%p worker=%p rect=(%ld,%ld)-(%ld,%ld)",
-        host.layout == DesktopHost::Layout::ProgmanChild ? L"Progman child" : L"sibling WorkerW", host.parent,
-        host.icons, host.worker, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom);
-    return true;
-}
-
-void App::Detach() {
-    if (HWND window = wallpaper_) {
-        wallpaper_ = nullptr;  // Cleared first so WM_NCDESTROY is not taken for a lost desktop.
-        DestroyWindow(window);
-    }
-    RestoreDesktop(host_);
-    host_ = {};
-}
-
-LRESULT CALLBACK App::ControllerProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (message == g_taskbarCreated && g_taskbarCreated != 0) {
-        Log(L"Explorer restarted");
-        g_app.ScheduleAttach();
-        return 0;
-    }
-    switch (message) {
-        case WM_TIMER:
-            if (wParam == kAttachTimer) g_app.OnAttachTimer();
-            return 0;
-        case WM_DISPLAYCHANGE:
-            g_app.ScheduleAttach();
-            return 0;
-        case WM_ENDSESSION:
-            if (wParam) DestroyWindow(window);
-            return 0;
-        case WM_DESTROY:
-            g_app.exiting_ = true;
-            g_app.Detach();
-            PostQuitMessage(0);
-            return 0;
-    }
-    return DefWindowProcW(window, message, wParam, lParam);
-}
-
-LRESULT CALLBACK App::WallpaperProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
-    switch (message) {
-        case WM_ERASEBKGND:
-            return 1;
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            if (HDC dc = BeginPaint(window, &ps)) {
-                SetDCBrushColor(dc, RGB(0, 150, 136));
-                FillRect(dc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-                EndPaint(window, &ps);
-            }
-            return 0;
-        }
-        case WM_NCDESTROY:
-            if (window == g_app.wallpaper_) {
-                // Explorer took the parent window down with it.
-                g_app.wallpaper_ = nullptr;
-                g_app.host_ = {};
-                Log(L"Desktop window was destroyed; reattaching");
-                g_app.ScheduleAttach();
-            }
-            break;
-    }
-    return DefWindowProcW(window, message, wParam, lParam);
-}
-
-bool HasArgument(const wchar_t* wanted) {
+std::vector<std::wstring> Arguments() {
     int count = 0;
     wchar_t** args = CommandLineToArgvW(GetCommandLineW(), &count);
-    bool found = false;
-    for (int i = 1; args && i < count; ++i) found |= wcscmp(args[i], wanted) == 0;
+    std::vector<std::wstring> result;
+    for (int i = 1; args && i < count; ++i) result.emplace_back(args[i]);
     LocalFree(args);
-    return found;
+    return result;
+}
+
+// Asks a running copy to close and waits until it has.
+void StopRunningCopy() {
+    HWND running = FindWindowW(kControllerClass, nullptr);
+    if (!running) return;
+    DWORD id = 0;
+    GetWindowThreadProcessId(running, &id);
+    UniqueHandle process(OpenProcess(SYNCHRONIZE, FALSE, id));
+    PostMessageW(running, WM_CLOSE, 0, 0);
+    if (process) WaitForSingleObject(process.get(), 10000);
+}
+
+int Ask(const wchar_t* title, const wchar_t* text, const std::vector<TASKDIALOG_BUTTON>& buttons) {
+    TASKDIALOGCONFIG config{sizeof(config)};
+    config.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION;
+    config.pszWindowTitle = L"LiteWallpaper";
+    config.pszMainInstruction = title;
+    config.pszContent = text;
+    config.pButtons = buttons.data();
+    config.cButtons = static_cast<UINT>(buttons.size());
+    config.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    int choice = IDCANCEL;
+    Ok(TaskDialogIndirect(&config, &choice, nullptr, nullptr), L"TaskDialog");
+    return choice;
+}
+
+int Main(HINSTANCE instance) {
+    const std::vector<std::wstring> args = Arguments();
+    const auto has = [&](const wchar_t* name) { return std::find(args.begin(), args.end(), name) != args.end(); };
+
+    if (has(L"--exit")) {
+        StopRunningCopy();
+        return 0;
+    }
+    if (has(L"--uninstall")) {
+        const int choice = Ask(L"Uninstall LiteWallpaper?",
+                               L"This removes the app, its shortcuts and its settings. Your videos are kept.",
+                               {{IDYES, L"Uninstall"}});
+        if (choice == IDYES) {
+            StopRunningCopy();
+            Uninstall();
+        }
+        return 0;
+    }
+    for (size_t i = 0; i + 1 < args.size(); ++i) {
+        if (args[i] != L"--wait-for") continue;
+        // The previous copy is closing after an update or install.
+        UniqueHandle old(OpenProcess(SYNCHRONIZE, FALSE, wcstoul(args[i + 1].c_str(), nullptr, 10)));
+        if (old) WaitForSingleObject(old.get(), 10000);
+        DeleteOldVersion();
+    }
+
+    if (!RunningInstalledCopy() && !has(L"--portable") && !has(L"--background")) {
+        const int choice = Ask(L"Install LiteWallpaper?",
+                               L"Installing adds a Desktop and Start menu shortcut. It does not need administrator "
+                               L"rights, and you can uninstall it from Windows Settings.",
+                               {{IDYES, L"Install"}, {IDNO, L"Run once without installing"}});
+        if (choice == IDCANCEL) return 0;
+        if (choice == IDYES) {
+            StopRunningCopy();
+            std::wstring error;
+            const bool installed = Install(error);
+            if (!error.empty()) MessageBoxW(nullptr, error.c_str(), L"LiteWallpaper", MB_OK | MB_ICONWARNING);
+            if (installed) StartInstalledCopy();
+            return installed ? 0 : 1;
+        }
+    }
+
+    UniqueHandle mutex(CreateMutexW(nullptr, TRUE, L"Local\\LiteWallpaper.Instance"));
+    if (!mutex) return 1;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (HWND running = FindWindowW(kControllerClass, nullptr)) {
+            DWORD id = 0;
+            GetWindowThreadProcessId(running, &id);
+            AllowSetForegroundWindow(id);
+            PostMessageW(running, WM_APP_SHOW, 0, 0);
+        }
+        return 0;
+    }
+
+    Log(L"LiteWallpaper " APP_VERSION L" started");
+    int result = 1;
+    {
+        App app;
+        if (app.Start(instance, has(L"--background"))) {
+            result = app.Run();
+        } else {
+            Log(L"Startup failed: %lu", GetLastError());
+        }
+    }
+    Log(L"LiteWallpaper stopped");
+    return result;
 }
 
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
-    if (HasArgument(L"--exit")) {
-        if (HWND running = FindWindowW(kControllerClass, nullptr)) PostMessageW(running, WM_CLOSE, 0, 0);
-        return 0;
-    }
-
-    // Never cover the desktop unless the user asked for something to be shown on it.
-    if (!HasArgument(L"--test-color")) {
-        Log(L"No wallpaper chosen; leaving the desktop alone");
-        MessageBoxW(nullptr,
-                    L"No video is selected, so your desktop was left as it is.\n\n"
-                    L"This early version cannot play videos yet.",
-                    L"LiteWallpaper", MB_OK | MB_ICONINFORMATION);
-        return 0;
-    }
-
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, kMutexName);
-    if (!mutex) return 1;
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        CloseHandle(mutex);
-        return 0;
-    }
-
-    Log(L"LiteWallpaper %s started", APP_VERSION);
-    int result = 1;
-    if (g_app.Start(instance)) {
-        result = g_app.Run();
-    } else {
-        Log(L"Startup failed: %lu", GetLastError());
-    }
-    Log(L"LiteWallpaper stopped");
-    CloseHandle(mutex);
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) return 1;
+    const int result = Main(instance);
+    CoUninitialize();
     return result;
 }

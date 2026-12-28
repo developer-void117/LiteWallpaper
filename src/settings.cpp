@@ -1,0 +1,128 @@
+#include "settings.h"
+
+#include <shlobj.h>
+
+#include <fstream>
+#include <iterator>
+
+#include "json.h"
+#include "log.h"
+#include "util.h"
+
+namespace {
+constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t kRunValue[] = L"LiteWallpaper";
+constexpr const wchar_t* kFitNames[] = {L"fill", L"fit", L"stretch"};
+
+std::filesystem::path SettingsPath() { return DataDir() / L"settings.json"; }
+
+std::wstring RunCommand() { return L"\"" + ExePath() + L"\" --background"; }
+}  // namespace
+
+Settings Settings::Load() {
+    Settings s;
+    s.folder = DefaultFolder();
+    std::ifstream file(SettingsPath(), std::ios::binary);
+    if (!file) return s;
+    const std::string text{std::istreambuf_iterator<char>(file), {}};
+    const auto json = Json::Parse(text);
+    if (!json) {
+        Log(L"settings.json is not valid; using defaults");
+        return s;
+    }
+    s.video = json->Text(L"video");
+    if (const Json* monitors = json->Find(L"monitors")) {
+        for (const auto& [id, value] : monitors->members) {
+            if (value.type == Json::Type::String) s.perMonitor[id] = value.string;
+        }
+    }
+    const std::wstring fit = json->Text(L"fit");
+    for (int i = 0; i < 3; ++i) {
+        if (fit == kFitNames[i]) s.fit = static_cast<Fit>(i);
+    }
+    s.pauseOnBattery = json->Flag(L"pauseOnBattery", true);
+    s.pauseWhenCovered = json->Flag(L"pauseWhenCovered", true);
+    s.trayHintShown = json->Flag(L"trayHintShown", false);
+    const std::wstring folder = json->Text(L"folder");
+    if (!folder.empty()) s.folder = folder;
+    return s;
+}
+
+bool Settings::Save() const {
+    if (DataDir().empty()) return false;
+    const auto flag = [](bool b) { return b ? L"true" : L"false"; };
+    std::wstring out = L"{\n  \"video\": " + JsonQuote(video) + L",\n  \"monitors\": {";
+    const wchar_t* separator = L"\n";
+    for (const auto& [id, path] : perMonitor) {
+        out += separator + (L"    " + JsonQuote(id)) + L": " + JsonQuote(path);
+        separator = L",\n";
+    }
+    out += perMonitor.empty() ? L"}" : L"\n  }";
+    out += std::wstring(L",\n  \"fit\": ") + JsonQuote(kFitNames[static_cast<int>(fit)]);
+    out += std::wstring(L",\n  \"pauseOnBattery\": ") + flag(pauseOnBattery);
+    out += std::wstring(L",\n  \"pauseWhenCovered\": ") + flag(pauseWhenCovered);
+    out += std::wstring(L",\n  \"trayHintShown\": ") + flag(trayHintShown);
+    out += L",\n  \"folder\": " + JsonQuote(folder) + L"\n}\n";
+
+    // Written beside the real file and swapped in, so a crash cannot leave half a file.
+    const auto temp = DataDir() / L"settings.json.tmp";
+    {
+        std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+        const std::string utf8 = Narrow(out);
+        file.write(utf8.data(), static_cast<std::streamsize>(utf8.size()));
+        file.close();
+        if (!file) {
+            Log(L"Writing settings failed");
+            return false;
+        }
+    }
+    if (!MoveFileExW(temp.c_str(), SettingsPath().c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        Log(L"Replacing settings.json failed: %lu", GetLastError());
+        return false;
+    }
+    return true;
+}
+
+std::wstring Settings::VideoFor(const std::wstring& monitorId) const {
+    const auto it = perMonitor.find(monitorId);
+    return it != perMonitor.end() ? it->second : video;
+}
+
+std::wstring DefaultFolder() {
+    std::wstring result;
+    PWSTR videos = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &videos))) {
+        result = std::wstring(videos) + L"\\LiteWallpaper";
+    }
+    CoTaskMemFree(videos);
+    return result;
+}
+
+bool StartsWithWindows() {
+    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) ==
+           ERROR_SUCCESS;
+}
+
+bool SetStartWithWindows(bool enabled) {
+    LSTATUS status;
+    if (enabled) {
+        const std::wstring command = RunCommand();
+        status = RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, REG_SZ, command.c_str(),
+                                 static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+    } else {
+        status = RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue);
+        if (status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;
+    }
+    if (status != ERROR_SUCCESS) Log(L"Changing the startup entry failed: %ld", status);
+    return status == ERROR_SUCCESS;
+}
+
+void RefreshStartEntry() {
+    wchar_t current[1024];
+    DWORD bytes = sizeof(current);
+    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, current, &bytes) !=
+        ERROR_SUCCESS) {
+        return;
+    }
+    if (!SamePath(current, RunCommand())) SetStartWithWindows(true);
+}

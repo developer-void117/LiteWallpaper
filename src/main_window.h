@@ -1,0 +1,115 @@
+#pragma once
+#include <d2d1.h>
+#include <dwrite.h>
+
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "thumbnails.h"
+#include "util.h"
+
+class App;
+
+// The "My wallpapers" window. It is drawn with Direct2D only when something changes,
+// and everything it uses is freed when it closes.
+class MainWindow {
+public:
+    explicit MainWindow(App& app) : app_(app) {}
+    bool Create();
+    void Activate();
+    void Refresh();  // Redraws after a change in App.
+    void ReloadFolder();
+    HWND Handle() const { return window_; }
+
+private:
+    enum class Action {
+        ShowWallpapers, ShowSettings, Exit, Pause, Remove, Fit, Target, Choose, OpenFolder, ChangeFolder, Card,
+        Startup, Battery, Update, Dismiss,
+    };
+    enum class Look { Nav, Button, Primary, Glass, Segment, Toggle, Card };
+    enum class Page { Wallpapers, Settings };
+    struct Control {
+        Action action;
+        Look look;
+        D2D1_RECT_F rect;
+        std::wstring text;
+        const wchar_t* icon = L"";  // Segoe Fluent Icons
+        size_t index = 0;
+        bool on = false;
+        bool enabled = true;
+    };
+    struct Theme {
+        D2D1_COLOR_F window, sidebar, card, hover, border, text, muted, accent, accent2, onAccent, notice;
+    };
+
+    static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);
+    LRESULT OnMessage(UINT, WPARAM, LPARAM);
+
+    void ApplyTheme();
+    bool CreateTarget();
+    void ScanFolder(bool force);
+    void LayOut();
+    void LayOutWallpapers();
+    void LayOutSettings();
+    void Add(Control control);
+    float ButtonWidth(const Control& control) const;
+    void AddRight(float right, float y, std::vector<Control> items);
+    void AddRow(float y, const wchar_t* icon, std::wstring title, std::wstring detail);
+    void Paint();
+    void PaintWallpapers();
+    void PaintSettings();
+    void PaintHero();
+    ID2D1Bitmap* Bitmap(const std::wstring& path);
+    void Picture(ID2D1Bitmap* bitmap, const D2D1_RECT_F& rect, float radius);
+    void FillAccent(const D2D1_RECT_F& rect, float radius, float opacity);
+    std::wstring Current() const;
+    void DrawControl(size_t index);
+    void DrawCard(const Control& control, bool hot);
+    void Text(const std::wstring& text, IDWriteTextFormat* format, D2D1_RECT_F rect, const D2D1_COLOR_F& color,
+              DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
+    float Measure(const std::wstring& text, IDWriteTextFormat* format) const;
+    void Fill(const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color);
+    void Outline(const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color, float width);
+    int HitTest(LPARAM position) const;
+    void Invoke(size_t index);
+    void MoveFocus(int step);
+    void ScrollTo(float offset);
+    D2D1_SIZE_F Size() const;
+
+    App& app_;
+    HWND window_ = nullptr;
+    Theme theme_{};
+    ComPtr<ID2D1Factory> d2d_;
+    ComPtr<IDWriteFactory> dwrite_;
+    ComPtr<ID2D1HwndRenderTarget> target_;
+    ComPtr<ID2D1SolidColorBrush> brush_;
+    ComPtr<ID2D1LinearGradientBrush> accent_, shade_;
+    ComPtr<ID2D1Bitmap> logo_;
+    ComPtr<IDWriteTextFormat> title_, heading_, body_, small_, icon_, bigIcon_;
+
+    std::unique_ptr<ThumbnailLoader> loader_;
+    std::map<std::wstring, Thumbnail> thumbnails_;  // No pixels: tried, but there is no picture.
+    std::map<std::wstring, ComPtr<ID2D1Bitmap>> bitmaps_;
+    std::vector<std::wstring> files_;
+    FILETIME folderTime_{};
+
+    struct Row {
+        D2D1_RECT_F rect;
+        const wchar_t* icon;
+        std::wstring title, detail;
+    };
+    Page page_ = Page::Wallpapers;
+    std::vector<Control> controls_;
+    std::vector<Row> rows_;
+    D2D1_RECT_F hero_{};
+    D2D1_RECT_F grid_{};
+    float contentHeight_ = 0;
+    float scroll_ = 0;
+    int hot_ = -1;
+    int pressed_ = -1;
+    int focus_ = -1;
+    bool showFocus_ = false;
+    bool tracking_ = false;
+};

@@ -1,0 +1,136 @@
+#pragma once
+#include <windows.h>
+
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "desktop.h"
+#include "monitors.h"
+#include "player.h"
+#include "settings.h"
+#include "updater.h"
+
+class MainWindow;
+
+inline constexpr wchar_t kControllerClass[] = L"LiteWallpaper.Controller";
+
+// Owns the wallpaper windows, decides when video plays, and runs the tray icon.
+// Everything here runs on the UI thread.
+class App {
+public:
+    App();
+    ~App();
+    bool Start(HINSTANCE instance, bool background);
+    int Run();
+
+    // Used by the main window and the tray menu.
+    HINSTANCE Instance() const { return instance_; }
+    const Settings& Config() const { return settings_; }
+    const std::vector<Monitor>& Monitors() const { return monitors_; }
+    const std::wstring& Target() const { return target_; }  // Monitor id, or empty for all.
+    void SetTarget(const std::wstring& monitorId);
+    bool HasWallpaper() const;
+    bool IsActive(const std::wstring& path) const;  // Chosen for the current target.
+    bool UserPaused() const { return userPaused_; }
+    std::wstring Status() const;
+    const std::wstring& Problem() const { return problem_; }
+    void ClearProblem();
+    bool UpdateBusy() const { return updateBusy_; }
+
+    void Apply(const std::wstring& path);
+    void RemoveWallpaper();
+    void SetFit(Fit fit);
+    void TogglePause();
+    void SetPauseOnBattery(bool enabled);
+    void SetStartup(bool enabled);
+    void ChooseVideo();
+    void ChooseFolder();
+    void OpenFolder();
+    void CheckUpdates();
+    void ShowWindow();
+    void Exit();
+    void OnMainWindowClosed();
+
+private:
+    // A wallpaper window on one monitor.
+    struct Surface {
+        HWND window = nullptr;
+        Monitor monitor;
+        Player* player = nullptr;  // Owned by players_.
+        bool covered = false;
+        ComPtr<IDCompositionTarget> target;
+        ComPtr<IDCompositionVisual> root, background, video;
+    };
+
+    static LRESULT CALLBACK ControllerProc(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK SurfaceProc(HWND, UINT, WPARAM, LPARAM);
+    static void CALLBACK WindowEvent(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
+    LRESULT OnMessage(HWND, UINT, WPARAM, LPARAM);
+
+    void Sync();
+    bool Show(const Monitor& monitor, Player* player);
+    bool CreateSurface(Surface& surface);
+    void LayOut(Surface& surface);
+    void DestroySurface(size_t index);
+    void DestroyAll();
+    void ScheduleSync(UINT delay);
+    std::wstring WantedFor(const Monitor& monitor) const;
+    Player* FindPlayer(const std::wstring& path) const;
+    void OnPlayerEvent(WPARAM id, DWORD event);
+    void OnDeviceLost();
+
+    void CheckCoverage();
+    void UpdatePlayback();
+    bool GloballyPaused() const;
+    void SetGlobalHooks(bool enabled);
+    void WatchThreads(const std::vector<HWND>& windows);
+
+    void AddTrayIcon();
+    void UpdateTray();
+    void Balloon(const std::wstring& text);
+    void TrayMenu();
+    void Report(const std::wstring& text);
+    void OnUpdateResult(std::unique_ptr<UpdateResult> result);
+    void Changed();
+    HWND Owner() const;
+
+    HINSTANCE instance_ = nullptr;
+    HWND controller_ = nullptr;
+    std::unique_ptr<MainWindow> window_;
+    Settings settings_;
+    Settings lastGood_;            // Restored if a newly chosen video cannot be played.
+    bool trying_ = false;          // A choice has been made but not shown yet.
+    std::set<std::wstring> failed_;
+    std::wstring target_;
+    std::wstring problem_;
+
+    std::vector<Monitor> monitors_;
+    DesktopHost host_;
+    VideoSystem system_;
+    std::vector<std::unique_ptr<Player>> players_;  // Destroyed before system_.
+    std::vector<Surface> surfaces_;
+    WPARAM nextPlayerId_ = 1;
+    int attachAttempts_ = 0;
+    int deviceFailures_ = 0;
+
+    bool userPaused_ = false;
+    bool locked_ = false;
+    bool displayOff_ = false;
+    bool asleep_ = false;
+    bool onBattery_ = false;
+    bool coverageTimer_ = false;
+
+    std::vector<HWINEVENTHOOK> globalHooks_;
+    std::vector<HWINEVENTHOOK> threadHooks_;
+    std::vector<DWORD> watchedThreads_;
+    std::vector<HWND> coverers_;
+    HPOWERNOTIFY displayNotify_ = nullptr;
+    HPOWERNOTIFY powerNotify_ = nullptr;
+
+    HICON trayIcon_ = nullptr;
+    std::wstring trayTip_;
+    bool updateBusy_ = false;
+    bool exiting_ = false;
+};
