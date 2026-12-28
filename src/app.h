@@ -65,6 +65,7 @@ public:
     void ShowWindow();
     void Exit();
     void OnMainWindowClosed();
+    void RetryMissing();  // Plays a missing video again if its file is back.
 
 private:
     // A wallpaper window on one monitor.
@@ -102,6 +103,7 @@ private:
     bool GloballyPaused() const;
     bool IsCovered(const std::wstring& monitorId) const { return covered_.contains(monitorId); }
     bool OutOfSight() const;
+    bool WaitingForFile() const;
     void SetGlobalHooks(bool enabled);
     void TogglePauseApp(const std::wstring& exe);
     bool WatchesWindows() const { return settings_.pauseWhenCovered || !settings_.pauseApps.empty(); }
@@ -123,6 +125,7 @@ private:
     Settings lastGood_;            // Restored if a newly chosen video cannot be played.
     bool trying_ = false;          // A choice has been made but not shown yet.
     std::set<std::wstring> failed_;
+    std::set<std::wstring> missing_;  // Those that failed because the file was not there.
     std::wstring target_;
     std::wstring notice_;
     bool noticeIsGood_ = false;

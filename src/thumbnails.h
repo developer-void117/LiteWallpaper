@@ -7,6 +7,7 @@
 
 struct Thumbnail {
     std::wstring path;
+    bool tried = false;        // False while it waits to be loaded.
     bool large = false;        // For the preview rather than a card.
     UINT width = 0;
     UINT height = 0;

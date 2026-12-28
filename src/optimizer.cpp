@@ -14,6 +14,7 @@
 
 #include "log.h"
 #include "util.h"
+#include "video_file.h"
 
 namespace fs = std::filesystem;
 
@@ -29,7 +30,7 @@ fs::path CacheDir() { return DataDir().empty() ? fs::path{} : DataDir() / L"opti
 // Named after everything that affects the copy, so a changed video or monitor gets a new one.
 fs::path CacheFile(const OptimizeJob& job) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (CacheDir().empty() || !GetFileAttributesExW(job.path.c_str(), GetFileExInfoStandard, &data)) return {};
+    if (CacheDir().empty() || !GetFileAttributesExW(LongPath(job.path).c_str(), GetFileExInfoStandard, &data)) return {};
     unsigned long long hash = 14695981039346656037ull;  // FNV-1a
     const auto mix = [&hash](const void* bytes, size_t count) {
         for (size_t i = 0; i < count; ++i) {
@@ -98,7 +99,7 @@ Optimizer::Result Convert(const OptimizeJob& job, const fs::path& out, Running r
         !Ok(options->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, manager.Get()), L"D3D_MANAGER") ||
         !Ok(options->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE), L"HARDWARE_TRANSFORMS") ||
         !Ok(options->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE), L"VIDEO_PROCESSING") ||
-        !Ok(MFCreateSourceReaderFromURL(job.path.c_str(), options.Get(), &reader), L"SourceReader") ||
+        !Ok(OpenVideo(job.path, options.Get(), &reader), L"SourceReader") ||
         !Ok(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE), L"SelectNone") ||
         !Ok(reader->SetStreamSelection(kVideo, TRUE), L"SelectVideo") ||
         !Ok(reader->GetNativeMediaType(kVideo, 0, &native), L"GetNativeMediaType")) {

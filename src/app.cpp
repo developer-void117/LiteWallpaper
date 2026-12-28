@@ -22,9 +22,11 @@ constexpr int kPauseHotKey = 1;
 constexpr UINT_PTR kSyncTimer = 1;
 constexpr UINT_PTR kCoverageTimer = 2;
 constexpr UINT_PTR kFreeTimer = 3;
+constexpr UINT_PTR kMissingTimer = 4;
 constexpr UINT kCoverageDelayMs = 200;
 constexpr UINT kFreeDelayMs = 60 * 1000;
 constexpr UINT kRetryDelayMs = 500;
+constexpr UINT kMissingDelayMs = 1500;  // A drive that was just plugged in needs a moment.
 constexpr int kMaxAttachAttempts = 60;  // Explorer can take a while to come back.
 constexpr int kMaxDeviceFailures = 3;
 
@@ -116,6 +118,10 @@ bool App::Start(HINSTANCE instance, bool background) {
     RegisterShortcut();
     Sync();
     if (!background) ShowWindow();
+    if (settings_.damaged) {
+        Report(L"Your settings could not be read, so the app started fresh. The old file was kept as "
+               L"settings.damaged.json.");
+    }
     return true;
 }
 
@@ -420,13 +426,30 @@ void App::OnPlayerEvent(WPARAM id) {
         return;
     }
     failed_.insert(path);
+    if (!FileExists(path)) missing_.insert(path);
     if (trying_) {  // Go back to what was showing before.
         trying_ = false;
         settings_.video = lastGood_.video;
         settings_.perMonitor = lastGood_.perMonitor;
     }
     Sync();
-    Report(message);
+    Report(WaitingForFile() ? message + L" It starts again when the file is back." : message);
+}
+
+bool App::WaitingForFile() const {
+    return std::any_of(monitors_.begin(), monitors_.end(),
+                       [&](const Monitor& m) { return missing_.contains(settings_.VideoFor(m.id)); });
+}
+
+// Only called when something happened that could have brought the file back.
+void App::RetryMissing() {
+    const size_t back = std::erase_if(missing_, [&](const std::wstring& path) {
+        return FileExists(path) && failed_.erase(path);
+    });
+    if (!back || exiting_) return;
+    Log(L"A missing video is back");
+    notice_.clear();
+    Sync();
 }
 
 void App::OnDeviceLost() {
@@ -576,6 +599,7 @@ bool App::Playing() const {
 }
 
 std::wstring App::Status() const {
+    if (!HasWallpaper() && WaitingForFile()) return L"Waiting for the video file to come back";
     if (!HasWallpaper()) return L"No live wallpaper is set. Your Windows wallpaper is showing.";
     if (surfaces_.empty() && !freed_) return L"Loading\u2026";
     if (userPaused_) return L"Paused";
@@ -597,6 +621,7 @@ void App::Apply(const std::wstring& path) {
     notice_.clear();
     freed_ = false;
     failed_.clear();
+    missing_.clear();
     asIs_.clear();
     deviceFailures_ = attachAttempts_ = 0;
     if (!trying_) lastGood_ = settings_;
@@ -771,7 +796,7 @@ void App::ShowWindow() {
 void App::OnMainWindowClosed() {
     window_.reset();
     if (exiting_) return;
-    if (!HasWallpaper()) {  // Nothing to keep running for.
+    if (!HasWallpaper() && !WaitingForFile()) {  // Nothing to keep running for.
         Exit();
         return;
     }
@@ -966,6 +991,9 @@ LRESULT App::OnMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) 
                 KillTimer(window, kCoverageTimer);
                 coverageTimer_ = false;
                 CheckCoverage();
+            } else if (wParam == kMissingTimer) {
+                KillTimer(window, kMissingTimer);
+                RetryMissing();
             } else if (wParam == kFreeTimer) {
                 KillTimer(window, kFreeTimer);
                 freeTimer_ = false;
@@ -1003,9 +1031,14 @@ LRESULT App::OnMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) 
             attachAttempts_ = 0;
             ScheduleSync(kRetryDelayMs);  // Windows sends several while it rearranges monitors.
             return 0;
+        case WM_DEVICECHANGE:   // A drive was plugged in,
+        case WM_SETTINGCHANGE:  // or given a letter.
+            if (!missing_.empty()) SetTimer(window, kMissingTimer, kMissingDelayMs, nullptr);
+            break;
         case WM_WTSSESSION_CHANGE:
             if (wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_UNLOCK) {
                 locked_ = wParam == WTS_SESSION_LOCK;
+                if (!locked_ && !missing_.empty()) SetTimer(window, kMissingTimer, kMissingDelayMs, nullptr);
                 UpdatePlayback();
             }
             return 0;

@@ -20,6 +20,8 @@ struct Settings {
     bool trayHintShown = false;
     std::wstring folder;           // Empty until the user selects one.
 
+    bool damaged = false;          // The file could not be read. Not saved.
+
     static Settings Load();
     bool Save() const;
 
@@ -27,8 +29,10 @@ struct Settings {
     std::wstring VideoFor(const std::wstring& monitorId) const;
 };
 
-// The "start with Windows" entry under HKCU\...\Run.
+// The "start with Windows" entry under HKCU\...\Run. Off if it was disabled in Task Manager.
 bool StartsWithWindows();
 bool SetStartWithWindows(bool enabled);
+// Makes an existing entry start `exe`. Leaves it disabled if it was.
+void PointStartEntryAt(const std::wstring& exe);
 // Points an existing entry at this exe if the file was moved.
 void RefreshStartEntry();

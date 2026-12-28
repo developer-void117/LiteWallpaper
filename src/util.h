@@ -23,6 +23,17 @@ inline std::wstring FileName(const std::wstring& path) {
     return slash == std::wstring::npos ? path : path.substr(slash + 1);
 }
 
+// The form of a path that Windows accepts beyond 260 characters. Shorter paths stay as they are.
+inline std::wstring LongPath(const std::wstring& path) {
+    if (path.size() < 240 || path.starts_with(L"\\\\?\\")) return path;
+    return path.starts_with(L"\\\\") ? L"\\\\?\\UNC\\" + path.substr(2) : L"\\\\?\\" + path;
+}
+
+inline bool FileExists(const std::wstring& path) {
+    const DWORD attributes = GetFileAttributesW(LongPath(path).c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 // Whether battery settings make sense on this PC.
 inline bool HasBattery() {
     SYSTEM_POWER_STATUS power{};

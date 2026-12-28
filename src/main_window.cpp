@@ -99,7 +99,7 @@ std::vector<std::wstring> ListVideos(const std::wstring& root) {
     for (size_t i = 0; i < folders.size() && files.size() < kMaxFiles; ++i) {
         const auto [base, depth] = folders[i];
         WIN32_FIND_DATAW found{};
-        HANDLE search = FindFirstFileExW((base + L"*").c_str(), FindExInfoBasic, &found, FindExSearchNameMatch,
+        HANDLE search = FindFirstFileExW(LongPath(base + L"*").c_str(), FindExInfoBasic, &found, FindExSearchNameMatch,
                                          nullptr, FIND_FIRST_EX_LARGE_FETCH);
         if (search == INVALID_HANDLE_VALUE) continue;
         do {
@@ -316,8 +316,7 @@ void MainWindow::OnDrop(HDROP drop) {
     for (UINT i = 0; i < count && video.empty(); ++i) {
         std::wstring path(DragQueryFileW(drop, i, nullptr, 0), L'\0');
         DragQueryFileW(drop, i, path.data(), static_cast<UINT>(path.size() + 1));
-        const DWORD attributes = GetFileAttributesW(path.c_str());
-        if (IsVideo(path.c_str()) && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) video = path;
+        if (IsVideo(path.c_str()) && FileExists(path)) video = path;
     }
     DragFinish(drop);
     if (video.empty()) {
@@ -404,7 +403,7 @@ std::wstring MainWindow::Current() const {
     for (const Monitor& m : app_.Monitors()) {
         if (!app_.Target().empty() && m.id != app_.Target()) continue;
         const std::wstring path = app_.Config().VideoFor(m.id);
-        if (!path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return path;
+        if (!path.empty() && FileExists(path)) return path;
     }
     return {};
 }
@@ -476,7 +475,7 @@ void MainWindow::LayOutWallpapers() {
         const std::wstring path = app_.Config().VideoFor(m.id);
         const auto same = [&](const std::wstring& other) { return SamePath(other, path); };
         if (!path.empty() && (std::none_of(files_.begin(), files_.end(), same) || app_.IsHidden(path)) &&
-            std::none_of(all.begin(), all.end(), same) && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            std::none_of(all.begin(), all.end(), same) && FileExists(path)) {
             all.push_back(path);
         }
     }
@@ -1302,7 +1301,7 @@ void MainWindow::PaintWallpapers() {
         if (c.action == Action::OpenFolder || c.action == Action::ChangeFolder) limit = c.rect.left - 16;
     }
     const float bar = cards_.top;
-    Text(L"My wallpapers", heading_.Get(), {left, bar, limit, bar + 18}, theme_.text);
+    Text(L"My wallpapers", heading_.Get(), {left, bar - 2, limit, bar + 20}, theme_.text);
     Text(count == 1 ? L"1 wallpaper" : std::to_wstring(count) + L" wallpapers", small_.Get(),
          {left, bar + 19, limit, bar + 36}, theme_.muted);
 
@@ -1644,7 +1643,10 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_ACTIVATE:
-            if (LOWORD(wParam) != WA_INACTIVE && loader_) ScanFolder();
+            if (LOWORD(wParam) != WA_INACTIVE && loader_) {
+                ScanFolder();
+                app_.RetryMissing();
+            }
             return 0;
         case WM_SETTINGCHANGE:
             if (lParam && wcscmp(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0) {
@@ -1739,7 +1741,12 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         case kScanDone: {
             const std::unique_ptr<std::vector<std::wstring>> files(reinterpret_cast<std::vector<std::wstring>*>(lParam));
-            if (wParam == scan_ && *files != files_) {
+            if (wParam != scan_) return 0;
+            // A video that was still being copied had no picture yet. Ask again.
+            const size_t again = std::erase_if(thumbnails_, [&](const auto& entry) {
+                return entry.second.tried && entry.second.pixels.empty() && !bitmaps_.contains(entry.first);
+            });
+            if (*files != files_ || again) {
                 files_ = std::move(*files);
                 Refresh();
             }

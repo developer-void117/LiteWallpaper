@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <tuple>
@@ -38,7 +39,7 @@ fs::path CacheDir() { return DataDir().empty() ? fs::path{} : DataDir() / L"thum
 // The name depends on path, size and date, so a changed video gets a new thumbnail.
 fs::path CacheFile(const std::wstring& path, bool large) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (CacheDir().empty() || !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return {};
+    if (CacheDir().empty() || !GetFileAttributesExW(LongPath(path).c_str(), GetFileExInfoStandard, &data)) return {};
     unsigned long long hash = 14695981039346656037ull;  // FNV-1a
     const auto mix = [&hash](const void* bytes, size_t count) {
         for (size_t i = 0; i < count; ++i) {
@@ -100,19 +101,23 @@ bool CopyPixels(IWICImagingFactory* wic, IWICBitmapSource* source, Thumbnail& ou
                                            out.pixels.data()));
 }
 
+// A JPEG that was only partly written still opens, but its end is missing.
+bool IsWhole(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    char end[2]{};
+    return in.seekg(-2, std::ios::end) && in.read(end, 2) && end[0] == '\xFF' && end[1] == '\xD9';
+}
+
 bool ReadCache(IWICImagingFactory* wic, const fs::path& file, Thumbnail& out) {
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
-    return !file.empty() &&
+    return !file.empty() && IsWhole(file) &&
            SUCCEEDED(wic->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ,
                                                     WICDecodeMetadataCacheOnDemand, &decoder)) &&
            SUCCEEDED(decoder->GetFrame(0, &frame)) && CopyPixels(wic, frame.Get(), out);
 }
 
-bool WriteCache(IWICImagingFactory* wic, const fs::path& file, Thumbnail& thumb) {
-    if (file.empty()) return false;
-    std::error_code ec;
-    fs::create_directories(CacheDir(), ec);
+bool Encode(IWICImagingFactory* wic, const fs::path& file, Thumbnail& thumb) {
     ComPtr<IWICBitmap> bitmap;
     ComPtr<IWICBitmapSource> rgb;
     ComPtr<IWICStream> stream;
@@ -129,6 +134,17 @@ bool WriteCache(IWICImagingFactory* wic, const fs::path& file, Thumbnail& thumb)
            SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
            SUCCEEDED(frame->WriteSource(rgb.Get(), nullptr)) && SUCCEEDED(frame->Commit()) &&
            SUCCEEDED(encoder->Commit());
+}
+
+// Written beside the real file and swapped in, so half a picture is never kept.
+bool WriteCache(IWICImagingFactory* wic, const fs::path& file, Thumbnail& thumb) {
+    if (file.empty()) return false;
+    std::error_code ec;
+    fs::create_directories(CacheDir(), ec);
+    const std::wstring temp = file.wstring() + L".tmp";
+    if (Encode(wic, temp, thumb) && MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    DeleteFileW(temp.c_str());
+    return false;
 }
 
 bool Extract(IWICImagingFactory* wic, const std::wstring& path, Thumbnail& out) {
@@ -176,6 +192,7 @@ ThumbnailLoader::ThumbnailLoader(HWND window, UINT message) : shared_(std::make_
                         thumb.pixels.clear();
                     }
                 }
+                thumb.tried = true;
                 std::scoped_lock lock(shared->mutex);
                 if (shared->stop) break;
                 shared->done.push_back(std::move(thumb));

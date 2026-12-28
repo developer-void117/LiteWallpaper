@@ -11,13 +11,26 @@
 
 namespace {
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t kApprovedKey[] =  // Where Task Manager keeps what was switched off.
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 constexpr wchar_t kRunValue[] = APP_ID;
 constexpr const wchar_t* kFitNames[] = {L"fill", L"fit", L"stretch"};
 constexpr const wchar_t* kPowerNames[] = {L"original", L"balanced", L"lowest"};
 
 std::filesystem::path SettingsPath() { return DataDir() / L"settings.json"; }
 
-std::wstring RunCommand() { return L"\"" + ExePath() + L"\" --background"; }
+std::wstring RunCommand(const std::wstring& exe) { return L"\"" + exe + L"\" --background"; }
+
+bool HasStartEntry() {
+    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) ==
+           ERROR_SUCCESS;
+}
+
+LSTATUS WriteStartEntry(const std::wstring& exe) {
+    const std::wstring command = RunCommand(exe);
+    return RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, REG_SZ, command.c_str(),
+                           static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+}
 
 bool IsUnusedOldDefault(const std::wstring& folder) {
     PWSTR videos = nullptr;
@@ -33,12 +46,22 @@ bool IsUnusedOldDefault(const std::wstring& folder) {
 
 Settings Settings::Load() {
     Settings s;
+    const std::wstring path = SettingsPath().wstring();
+    if (!FileExists(path)) return s;
     std::ifstream file(SettingsPath(), std::ios::binary);
-    if (!file) return s;
+    for (int i = 0; !file && i < 5; ++i) {  // A backup or virus scan can hold it for a moment.
+        Sleep(100);
+        file.clear();
+        file.open(SettingsPath(), std::ios::binary);
+    }
     const std::string text{std::istreambuf_iterator<char>(file), {}};
+    file.close();
     const auto json = Json::Parse(text);
-    if (!json) {
-        Log(L"settings.json is not valid; using defaults");
+    if (!json || json->type != Json::Type::Object) {
+        // Kept, because the next change writes a new file.
+        const bool kept = CopyFileW(path.c_str(), (DataDir() / L"settings.damaged.json").c_str(), FALSE);
+        Log(L"settings.json could not be read; using defaults (%s)", kept ? L"kept a copy" : L"no copy");
+        s.damaged = true;
         return s;
     }
     s.video = json->Text(L"video");
@@ -102,12 +125,15 @@ bool Settings::Save() const {
     // Written beside the real file and swapped in, so a crash cannot leave half a file.
     const auto temp = DataDir() / L"settings.json.tmp";
     {
-        std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+        const UniqueHandle file(CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                            FILE_ATTRIBUTE_NORMAL, nullptr));
         const std::string utf8 = Narrow(out);
-        file.write(utf8.data(), static_cast<std::streamsize>(utf8.size()));
-        file.close();
-        if (!file) {
-            Log(L"Writing settings failed");
+        DWORD written = 0;
+        // Flushed, so a power cut after the swap cannot leave an empty file either.
+        if (file.get() == INVALID_HANDLE_VALUE ||
+            !WriteFile(file.get(), utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr) ||
+            written != utf8.size() || !FlushFileBuffers(file.get())) {
+            Log(L"Writing settings failed: %lu", GetLastError());
             return false;
         }
     }
@@ -124,22 +150,30 @@ std::wstring Settings::VideoFor(const std::wstring& monitorId) const {
 }
 
 bool StartsWithWindows() {
-    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) ==
-           ERROR_SUCCESS;
+    if (!HasStartEntry()) return false;
+    BYTE state[64]{};
+    DWORD size = sizeof(state);
+    // An odd first byte means switched off. No value means it was never touched.
+    return RegGetValueW(HKEY_CURRENT_USER, kApprovedKey, kRunValue, RRF_RT_REG_BINARY, nullptr, state, &size) !=
+               ERROR_SUCCESS || !(state[0] & 1);
 }
 
 bool SetStartWithWindows(bool enabled) {
     LSTATUS status;
     if (enabled) {
-        const std::wstring command = RunCommand();
-        status = RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, REG_SZ, command.c_str(),
-                                 static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+        status = WriteStartEntry(ExePath());
     } else {
         status = RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue);
         if (status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;
     }
+    // Without this, an entry that Task Manager switched off would stay off.
+    if (status == ERROR_SUCCESS) RegDeleteKeyValueW(HKEY_CURRENT_USER, kApprovedKey, kRunValue);
     if (status != ERROR_SUCCESS) Log(L"Changing the startup entry failed: %ld", status);
     return status == ERROR_SUCCESS;
+}
+
+void PointStartEntryAt(const std::wstring& exe) {
+    if (HasStartEntry()) WriteStartEntry(exe);
 }
 
 void RefreshStartEntry() {
@@ -153,5 +187,5 @@ void RefreshStartEntry() {
     const std::wstring command = current;
     const size_t end = command.find(L'"', 1);
     const std::wstring exe = command.starts_with(L'"') && end != std::wstring::npos ? command.substr(1, end - 1) : command;
-    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) SetStartWithWindows(true);
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) PointStartEntryAt(ExePath());
 }

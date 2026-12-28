@@ -82,6 +82,9 @@ bool Install(std::wstring& error) {
     // The user already agreed to run this file; do not ask again for the copy.
     DeleteFileW((target.wstring() + L":Zone.Identifier").c_str());
 
+    // It may have been turned on in a copy that ran without installing.
+    PointStartEntryAt(target.wstring());
+
     CreateShortcut(ShortcutIn(FOLDERID_Programs), target);
     if (!CreateShortcut(ShortcutIn(FOLDERID_Desktop), target)) {
         error = L"The app was installed, but the Desktop shortcut could not be created. Open it from the Start menu.";
@@ -199,7 +202,8 @@ void Uninstall() {
         std::error_code ec;
         fs::remove_all(data / L"thumbnails", ec);
         RemoveOptimized();
-        for (const wchar_t* name : {L"settings.json", L"settings.json.tmp", L"log.txt", L"log.old.txt"}) {
+        for (const wchar_t* name : {L"settings.json", L"settings.json.tmp", L"settings.damaged.json", L"log.txt",
+                                    L"log.old.txt"}) {
             fs::remove(data / name, ec);
         }
         fs::remove(data, ec);

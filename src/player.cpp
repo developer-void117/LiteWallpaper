@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "log.h"
+#include "video_file.h"
 
 bool VideoSystem::Start(HWND target) {
     if (started_) return true;
@@ -115,7 +116,7 @@ public:
             !Ok(options->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, manager), L"D3D_MANAGER") ||
             // Copies made by this app have no reordered frames, so the decoder can hold fewer.
             !Ok(options->SetUINT32(MF_LOW_LATENCY, ownCopy), L"LOW_LATENCY") ||
-            !Ok(MFCreateSourceReaderFromURL(file.c_str(), options.Get(), &reader_), L"Opening the video") ||
+            !Ok(OpenVideo(file, options.Get(), &reader_), L"Opening the video") ||
             !Ok(reader_->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE), L"SelectNone") ||
             !Ok(reader_->SetStreamSelection(kVideo, TRUE), L"SelectVideo") ||
             !Ok(reader_->GetNativeMediaType(kVideo, 0, &native), L"GetNativeMediaType")) {
@@ -352,8 +353,7 @@ private:
 Player::Player(VideoSystem& system, std::wstring p, std::wstring s, SIZE box, WPARAM i)
     : path(std::move(p)), source(std::move(s)), screen(box), id(i), controller_(system.controller),
       wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
-    const DWORD attributes = GetFileAttributesW(source.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+    if (!FileExists(source)) {
         Report(State::Failed, L"The file was moved or deleted.");
         return;
     }
