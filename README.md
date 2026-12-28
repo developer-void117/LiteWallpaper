@@ -37,7 +37,6 @@ This does not include the work Windows' own compositor does to show the frames.
 - Running on battery, sleep, and the display turning off
 - A real Explorer restart, lock or graphics driver reset (only simulated)
 - The older desktop layout used before Windows 11 24H2
-- Installing an update from inside the app
 - Playing for many hours
 
 ## Build
