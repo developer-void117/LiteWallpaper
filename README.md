@@ -2,7 +2,7 @@
 
 Plays a looping, silent video behind your Windows 11 desktop icons, using as little CPU, GPU and RAM as possible. Written in C++20 and Win32.
 
-**[Download Livescape.exe](https://github.com/developer-void117/LiteWallpaper/releases/latest/download/Livescape.exe)**
+**[Download Livescape.exe](https://github.com/developer-void117/Livescape/releases/latest/download/Livescape.exe)**
 
 Open the file and choose **Install**. That adds a Desktop and Start menu shortcut and needs no administrator rights. The file is not code-signed, so Windows may show a warning: choose **More info**, then **Run anyway**.
 

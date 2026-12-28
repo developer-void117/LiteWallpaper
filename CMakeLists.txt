@@ -7,8 +7,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Static runtime: the app is one exe with nothing else to install.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-set(UPDATE_REPO "developer-void117/LiteWallpaper" CACHE STRING "GitHub repository checked for updates")
-# The page was called LiteWallpaper until 0.9.0. GitHub forwards the old address, so both work.
+set(UPDATE_REPO "developer-void117/Livescape" CACHE STRING "GitHub repository checked for updates")
+# The page was called LiteWallpaper until 0.10.1. GitHub forwards the old address, so both work.
 set(UPDATE_ASSET "Livescape.exe" CACHE STRING "Release file downloaded by the updater")
 
 set(APP_ID "Livescape" CACHE STRING "Name for the data folder, startup entry and single-instance check; change it to test beside an installed copy")

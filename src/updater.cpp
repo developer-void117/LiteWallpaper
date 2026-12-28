@@ -20,7 +20,7 @@ namespace {
 
 constexpr wchar_t kApiPath[] = L"/repos/" UPDATE_REPO L"/releases/latest";
 constexpr const wchar_t* kDownloadPrefixes[] = {L"https://github.com/" UPDATE_REPO L"/releases/download/",
-                                                L"https://github.com/developer-void117/Livescape/releases/download/"};
+                                                L"https://github.com/developer-void117/LiteWallpaper/releases/download/"};
 constexpr size_t kMaxReply = 2 * 1024 * 1024;
 constexpr size_t kMaxExe = 64 * 1024 * 1024;
 
