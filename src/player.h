@@ -60,7 +60,6 @@ private:
     class Notify;
     Player(VideoSystem& system, std::wstring p, WPARAM i);
     void Fail(std::wstring message);
-    void DropAudio();
     bool RefreshSurface();
 
     VideoSystem& system_;

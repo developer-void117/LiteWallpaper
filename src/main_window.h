@@ -1,12 +1,15 @@
 #pragma once
 #include <d2d1.h>
 #include <dwrite.h>
+#include <shellapi.h>
 
 #include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "accessibility.h"
+#include "mood.h"
 #include "thumbnails.h"
 #include "util.h"
 
@@ -14,7 +17,7 @@ class App;
 
 // The "My wallpapers" window. It is drawn with Direct2D only when something changes,
 // and everything it uses is freed when it closes.
-class MainWindow {
+class MainWindow final : public AccessibleHost {
 public:
     explicit MainWindow(App& app) : app_(app) {}
     bool Create();
@@ -22,6 +25,12 @@ public:
     void Refresh();  // Redraws after a change in App.
     void ReloadFolder();
     HWND Handle() const { return window_; }
+    void Announce(const std::wstring& text) { accessibility_.Announce(text); }
+
+    HWND AccessibleWindow() const override { return window_; }
+    std::vector<AccessibleItem> AccessibleItems() const override;
+    void AccessibleInvoke(int id) override;
+    void AccessibleFocus(int id) override;
 
 private:
     enum class Action {
@@ -41,7 +50,7 @@ private:
         bool enabled = true;
     };
     struct Theme {
-        D2D1_COLOR_F window, sidebar, card, hover, border, text, muted, accent, accent2, onAccent, notice;
+        D2D1_COLOR_F window, sidebar, card, hover, border, text, muted, accent, accent2, onAccent, notice, good;
     };
 
     static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);
@@ -49,7 +58,9 @@ private:
 
     void ApplyTheme();
     bool CreateTarget();
-    void ScanFolder(bool force);
+    void ScanFolder();
+    void OnDrop(HDROP drop);
+    void SetFocusTo(int index);
     void LayOut();
     void LayOutWallpapers();
     void LayOutSettings();
@@ -62,11 +73,21 @@ private:
     void PaintSettings();
     void PaintHero();
     ID2D1Bitmap* Bitmap(const std::wstring& path);
-    void Picture(ID2D1Bitmap* bitmap, const D2D1_RECT_F& rect, float radius);
+    void Picture(ID2D1Bitmap* bitmap, const D2D1_RECT_F& rect, float radius, float zoom = 1, float opacity = 1);
+    void Shade(ID2D1LinearGradientBrush* brush, D2D1_POINT_2F from, D2D1_POINT_2F to, const D2D1_RECT_F& rect,
+               float radius);
+    void Glow(const D2D1_RECT_F& rect, float radius, float strength);
+    void DrawSlider(Action action);
+    void PaintBackdrop();
+    void PaintOrbs();
+    void SetMood();
+    float Lit(size_t index) const;
+    void StartAnimation();
+    void Animate();
     void FillAccent(const D2D1_RECT_F& rect, float radius, float opacity);
     std::wstring Current() const;
     void DrawControl(size_t index);
-    void DrawCard(const Control& control, bool hot);
+    void DrawCard(const Control& control, float lit);
     void Text(const std::wstring& text, IDWriteTextFormat* format, D2D1_RECT_F rect, const D2D1_COLOR_F& color,
               DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
     float Measure(const std::wstring& text, IDWriteTextFormat* format) const;
@@ -85,15 +106,17 @@ private:
     ComPtr<IDWriteFactory> dwrite_;
     ComPtr<ID2D1HwndRenderTarget> target_;
     ComPtr<ID2D1SolidColorBrush> brush_;
-    ComPtr<ID2D1LinearGradientBrush> accent_, shade_;
+    ComPtr<ID2D1LinearGradientBrush> accent_, shade_, shadeUp_;
     ComPtr<ID2D1Bitmap> logo_;
-    ComPtr<IDWriteTextFormat> title_, heading_, body_, small_, icon_, bigIcon_;
+    ComPtr<IDWriteTextFormat> title_, display_, heading_, body_, small_, icon_, bigIcon_;
 
     std::unique_ptr<ThumbnailLoader> loader_;
     std::map<std::wstring, Thumbnail> thumbnails_;  // No pixels: tried, but there is no picture.
     std::map<std::wstring, ComPtr<ID2D1Bitmap>> bitmaps_;
+    std::map<std::wstring, Mood> moods_;
     std::vector<std::wstring> files_;
-    FILETIME folderTime_{};
+    unsigned scan_ = 0;  // Number of the newest scan; results of older ones are ignored.
+    Accessibility accessibility_{*this};
 
     struct Row {
         D2D1_RECT_F rect;
@@ -112,4 +135,21 @@ private:
     int focus_ = -1;
     bool showFocus_ = false;
     bool tracking_ = false;
+
+    // Animation. A timer runs only while something is moving.
+    struct Slider {
+        size_t selected = 0;
+        D2D1_RECT_F rect{};
+    };
+    std::map<int, float> lit_;      // Hover strength per control, 0 to 1.
+    std::map<int, float> switched_;  // Position of each toggle, 0 to 1.
+    std::map<Action, Slider> sliders_;
+    std::wstring shown_, previous_;  // Pictures the preview fades between.
+    float fade_ = 1;
+    float enter_ = 1;  // Progress of the page sliding in.
+    bool animating_ = false;
+    bool motion_ = true;
+    LONGLONG lastFrame_ = 0;
+    float ambience_ = 0;
+    ComPtr<ID2D1Bitmap> backdrop_, backdropBefore_;
 };

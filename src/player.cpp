@@ -8,6 +8,7 @@
 #include <cmath>
 
 #include "log.h"
+#include "loop_source.h"
 
 bool VideoSystem::Start(HWND target) {
     if (started_) return true;
@@ -81,6 +82,9 @@ void VideoSystem::Stop() {
     lostCookie_ = 0;
     device4.Reset();
     black.Reset();
+    // Without this last commit the compositor keeps the removed windows' video, and with it
+    // the whole graphics device, alive for as long as the app runs.
+    if (composition) Ok(composition->Commit(), L"Final commit");
     composition.Reset();
     factory.Reset();
     manager.Reset();
@@ -133,14 +137,15 @@ std::unique_ptr<Player> Player::Create(VideoSystem& system, const std::wstring& 
     ComPtr<IMFMediaEngine> engine;
     BSTR url = SysAllocString(path.c_str());
     const bool ok =
-        url && player->notify_ && Ok(MFCreateAttributes(&options, 3), L"MFCreateAttributes") &&
+        url && player->notify_ && Ok(MFCreateAttributes(&options, 4), L"MFCreateAttributes") &&
         Ok(options->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, player->notify_.Get()), L"MEDIA_ENGINE_CALLBACK") &&
         Ok(options->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, system.manager.Get()), L"MEDIA_ENGINE_DXGI_MANAGER") &&
+        Ok(options->SetUnknown(MF_MEDIA_ENGINE_EXTENSION, MakeLoopingSource(path).Get()), L"MEDIA_ENGINE_EXTENSION") &&
         Ok(options->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM), L"OUTPUT_FORMAT") &&
         Ok(system.factory->CreateInstance(MF_MEDIA_ENGINE_FORCEMUTE, options.Get(), &engine), L"CreateInstance") &&
         Ok(engine.As(&player->engine_), L"IMFMediaEngineEx") &&
         Ok(player->engine_->EnableWindowlessSwapchainMode(TRUE), L"EnableWindowlessSwapchainMode") &&
-        Ok(player->engine_->SetMuted(TRUE), L"SetMuted") && Ok(player->engine_->SetLoop(TRUE), L"SetLoop") &&
+        Ok(player->engine_->SetMuted(TRUE), L"SetMuted") &&
         Ok(player->engine_->SetAutoPlay(FALSE), L"SetAutoPlay") &&
         Ok(player->engine_->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC), L"SetPreload") &&
         Ok(player->engine_->SetSource(url), L"SetSource");
@@ -156,23 +161,6 @@ Player::~Player() {
 void Player::Fail(std::wstring message) {
     state = State::Failed;
     error = std::move(message);  // App reports and logs it.
-}
-
-// Sound is never played, so do not spend time decoding it.
-void Player::DropAudio() {
-    DWORD count = 0;
-    if (FAILED(engine_->GetNumberOfStreams(&count))) return;
-    bool changed = false;
-    for (DWORD i = 0; i < count; ++i) {
-        PROPVARIANT type;
-        PropVariantInit(&type);
-        if (SUCCEEDED(engine_->GetStreamAttribute(i, MF_MT_MAJOR_TYPE, &type)) && type.vt == VT_CLSID &&
-            *type.puuid == MFMediaType_Audio) {
-            changed |= SUCCEEDED(engine_->SetStreamSelection(i, FALSE));
-        }
-        PropVariantClear(&type);
-    }
-    if (changed) Ok(engine_->ApplyStreamSelections(), L"ApplyStreamSelections");
 }
 
 bool Player::RefreshSurface() {
@@ -198,7 +186,6 @@ bool Player::OnEvent(DWORD event) {
             if (SUCCEEDED(engine_->GetVideoAspectRatio(&ax, &ay)) && ax && ay) {
                 size.cx = std::max(1L, std::lround(static_cast<double>(h) * ax / ay));
             }
-            DropAudio();
             LimitOutput(1.0f);
             return false;
         }

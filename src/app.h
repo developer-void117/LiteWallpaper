@@ -34,9 +34,12 @@ public:
     bool HasWallpaper() const;
     bool IsActive(const std::wstring& path) const;  // Chosen for the current target.
     bool UserPaused() const { return userPaused_; }
-    std::wstring Status() const;
-    const std::wstring& Problem() const { return problem_; }
-    void ClearProblem();
+    std::wstring Status(bool withName = true) const;
+    bool Playing() const;
+    const std::wstring& Notice() const { return notice_; }
+    bool NoticeIsGood() const { return noticeIsGood_; }
+    void ClearNotice();
+    void Report(const std::wstring& text, bool good = false);
     bool UpdateBusy() const { return updateBusy_; }
 
     void Apply(const std::wstring& path);
@@ -59,7 +62,6 @@ private:
         HWND window = nullptr;
         Monitor monitor;
         Player* player = nullptr;  // Owned by players_.
-        bool covered = false;
         ComPtr<IDCompositionTarget> target;
         ComPtr<IDCompositionVisual> root, background, video;
     };
@@ -75,6 +77,7 @@ private:
     void LayOut(Surface& surface);
     void DestroySurface(size_t index);
     void DestroyAll();
+    void FreeVideo();
     void ScheduleSync(UINT delay);
     std::wstring WantedFor(const Monitor& monitor) const;
     Player* FindPlayer(const std::wstring& path) const;
@@ -84,6 +87,8 @@ private:
     void CheckCoverage();
     void UpdatePlayback();
     bool GloballyPaused() const;
+    bool IsCovered(const std::wstring& monitorId) const { return covered_.contains(monitorId); }
+    bool OutOfSight() const;
     void SetGlobalHooks(bool enabled);
     void WatchThreads(const std::vector<HWND>& windows);
 
@@ -91,7 +96,6 @@ private:
     void UpdateTray();
     void Balloon(const std::wstring& text);
     void TrayMenu();
-    void Report(const std::wstring& text);
     void OnUpdateResult(std::unique_ptr<UpdateResult> result);
     void Changed();
     HWND Owner() const;
@@ -104,7 +108,8 @@ private:
     bool trying_ = false;          // A choice has been made but not shown yet.
     std::set<std::wstring> failed_;
     std::wstring target_;
-    std::wstring problem_;
+    std::wstring notice_;
+    bool noticeIsGood_ = false;
 
     std::vector<Monitor> monitors_;
     DesktopHost host_;
@@ -121,6 +126,9 @@ private:
     bool asleep_ = false;
     bool onBattery_ = false;
     bool coverageTimer_ = false;
+    std::set<std::wstring> covered_;  // Ids of monitors hidden behind a window.
+    bool freeTimer_ = false;
+    bool freed_ = false;              // Video memory was given back until the desktop can be seen again.
 
     std::vector<HWINEVENTHOOK> globalHooks_;
     std::vector<HWINEVENTHOOK> threadHooks_;

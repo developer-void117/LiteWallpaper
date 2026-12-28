@@ -8,28 +8,29 @@ Open the file and choose **Install**. That adds a Desktop and Start menu shortcu
 
 ## Use
 
-- **Set a wallpaper:** click a video in the window, or **Select wallpaper** for a video file anywhere on your PC. Your desktop is not touched until you do.
-- **Your videos:** choose **Select folder** to list all the H.264 MP4 files in a folder. None is selected by default. Files are only read, never changed.
+- **Set a wallpaper:** click one in the window, drop an MP4 onto it, or use **Select wallpaper**. Your desktop is not touched until you do.
+- **Your videos:** choose **Select folder** to list all the H.264 MP4 files in a folder and its subfolders. None is selected by default. Files are only read, never changed.
 - **Go back to your normal wallpaper:** click **Remove**.
 - **Close:** closing the window keeps the wallpaper playing. **Exit app**, or **Exit** in the tray menu, stops everything.
 - **Update:** **Settings > Check for updates**. The app never goes online unless you click it.
 - **Uninstall:** Windows **Settings > Apps > Installed apps**. Your videos are kept.
 
-The video pauses when a maximized or fullscreen window covers it, when the PC is locked or asleep, when the display is off, and on battery (this one can be turned off).
+The video pauses when a maximized or fullscreen window covers it, when the PC is locked or asleep, when the display is off, and on battery (this one can be turned off). After a minute out of sight, its memory is freed too.
+
+Videos loop without a gap: the decoder gets one endless stream instead of restarting. The window takes its colors from your wallpaper and works with a keyboard and screen readers.
 
 ## Measured usage
 
-Release build, one 1080p30 H.264 video on a 2560x1440 monitor, window closed. Ryzen 7 7800X3D, RTX 4070 Ti SUPER, Windows 11 build 26300. Samples of 12 to 14 seconds.
+Ryzen 7 7800X3D, RTX 4070 Ti SUPER, Windows 11 build 26300, 2560x1440 monitor, app window closed. Samples of 10 to 14 seconds.
 
-| | Playing | Paused |
-|---|---|---|
-| CPU (all cores) | 0.08% | 0.02% |
-| RAM (working set) | 89 MB | 106 MB |
-| GPU video decoder | 7% | 0% |
-| GPU 3D | 0.1% | 0% |
-| GPU memory | 79 MB | 79 MB |
+| Video (H.264) | CPU, all cores | RAM (working set) | GPU video decoder | GPU memory |
+|---|---|---|---|---|
+| 1080p, 30 fps | 0.5% | 93 MB | 4% | 79 MB |
+| 1440p, 60 fps | 0.9% | 121 MB | 16% | 134 MB |
+| 4K, 60 fps | 0.9% | 161 MB | 35% | 275 MB |
+| Covered for a minute | about 0% | 42 to 55 MB | 0% | 0 MB |
 
-This does not include the work Windows' own compositor does to show the frames.
+This does not include the work Windows' own compositor does to show the frames. A 4K video on a smaller monitor costs more and looks about the same, so prefer one that matches your monitor.
 
 ## Not tested
 
@@ -37,7 +38,7 @@ This does not include the work Windows' own compositor does to show the frames.
 - Running on battery, sleep, and the display turning off
 - A real Explorer restart, lock or graphics driver reset (only simulated)
 - The older desktop layout used before Windows 11 24H2
-- Playing for many hours
+- Playing for many hours (tested for 10 minutes, about 600 loops)
 
 ## Build
 

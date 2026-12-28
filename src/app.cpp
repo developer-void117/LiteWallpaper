@@ -14,12 +14,14 @@
 
 namespace {
 
-constexpr wchar_t kSurfaceClass[] = L"LiteWallpaper.Surface";
+constexpr wchar_t kSurfaceClass[] = APP_ID L".Surface";
 constexpr UINT kTrayId = 1;
 
 constexpr UINT_PTR kSyncTimer = 1;
 constexpr UINT_PTR kCoverageTimer = 2;
+constexpr UINT_PTR kFreeTimer = 3;
 constexpr UINT kCoverageDelayMs = 200;
+constexpr UINT kFreeDelayMs = 60 * 1000;
 constexpr UINT kRetryDelayMs = 500;
 constexpr int kMaxAttachAttempts = 60;  // Explorer can take a while to come back.
 constexpr int kMaxDeviceFailures = 3;
@@ -148,7 +150,13 @@ void App::Sync() {
     for (const Monitor& m : monitors_) wanted |= !WantedFor(m).empty();
     if (!wanted) {
         DestroyAll();
+        freed_ = false;
         Changed();
+        return;
+    }
+    SetGlobalHooks(settings_.pauseWhenCovered);
+    if (freed_) {  // Nobody can see the desktop. CheckCoverage loads the video again when they can.
+        CheckCoverage();
         return;
     }
     if (!system_.Start(controller_)) {
@@ -221,7 +229,6 @@ void App::Sync() {
     for (Surface& s : surfaces_) LayOut(s);
     if (system_.Running()) Ok(system_.composition->Commit(), L"Commit");
 
-    SetGlobalHooks(!surfaces_.empty() && settings_.pauseWhenCovered);
     CheckCoverage();
 }
 
@@ -305,11 +312,15 @@ void App::DestroySurface(size_t index) {
 }
 
 void App::DestroyAll() {
+    FreeVideo();
+    SetGlobalHooks(false);
+}
+
+void App::FreeVideo() {
     const bool hadSurfaces = !surfaces_.empty();
     while (!surfaces_.empty()) DestroySurface(surfaces_.size() - 1);
     players_.clear();
     system_.Stop();
-    SetGlobalHooks(false);
     if (hadSurfaces) RestoreDesktop(host_);
     host_ = {};
 }
@@ -363,10 +374,31 @@ bool App::GloballyPaused() const {
     return userPaused_ || locked_ || displayOff_ || asleep_ || (onBattery_ && settings_.pauseOnBattery);
 }
 
+// True when no wallpaper could be seen on any monitor. A pause the user can look at
+// does not count, because the still picture has to stay.
+bool App::OutOfSight() const {
+    if (locked_ || displayOff_ || asleep_) return true;
+    return std::all_of(monitors_.begin(), monitors_.end(),
+                       [&](const Monitor& m) { return WantedFor(m).empty() || IsCovered(m.id); });
+}
+
 void App::UpdatePlayback() {
+    const bool hidden = OutOfSight();
+    if (freed_ && !hidden) {
+        freed_ = false;
+        Log(L"Desktop visible again; loading the video");
+        ScheduleSync(USER_TIMER_MINIMUM);
+    }
+    const bool wait = hidden && !players_.empty();
+    if (wait && !freeTimer_) {
+        freeTimer_ = SetTimer(controller_, kFreeTimer, kFreeDelayMs, nullptr) != 0;
+    } else if (!wait && freeTimer_) {
+        KillTimer(controller_, kFreeTimer);
+        freeTimer_ = false;
+    }
     for (const auto& player : players_) {
         const bool visible = std::any_of(surfaces_.begin(), surfaces_.end(), [&](const Surface& s) {
-            return s.player == player.get() && !s.covered;
+            return s.player == player.get() && !IsCovered(s.monitor.id);
         });
         player->SetPlaying(visible && !GloballyPaused());
     }
@@ -375,19 +407,16 @@ void App::UpdatePlayback() {
 
 void App::CheckCoverage() {
     std::vector<HWND> covering;
-    if (settings_.pauseWhenCovered && !surfaces_.empty()) covering = FindCoveringWindows(monitors_);
+    if (settings_.pauseWhenCovered && HasWallpaper()) covering = FindCoveringWindows(monitors_);
     coverers_.clear();
-    for (Surface& s : surfaces_) {
-        s.covered = false;
-        for (size_t i = 0; i < covering.size(); ++i) {
-            if (covering[i] && monitors_[i].id == s.monitor.id) {
-                s.covered = true;
-                coverers_.push_back(covering[i]);
-            }
-        }
+    covered_.clear();
+    for (size_t i = 0; i < covering.size(); ++i) {
+        if (!covering[i]) continue;
+        covered_.insert(monitors_[i].id);
+        coverers_.push_back(covering[i]);
     }
     std::vector<HWND> watch = coverers_;
-    if (settings_.pauseWhenCovered && !surfaces_.empty()) watch.push_back(GetForegroundWindow());
+    if (settings_.pauseWhenCovered && HasWallpaper()) watch.push_back(GetForegroundWindow());
     WatchThreads(watch);
     UpdatePlayback();
 }
@@ -461,15 +490,19 @@ bool App::IsActive(const std::wstring& path) const {
     });
 }
 
-std::wstring App::Status() const {
+bool App::Playing() const {
+    return !players_.empty() && !surfaces_.empty() && !GloballyPaused() && !OutOfSight();
+}
+
+std::wstring App::Status(bool withName) const {
     if (!HasWallpaper()) return L"No live wallpaper is set. Your Windows wallpaper is showing.";
-    if (surfaces_.empty()) return L"Loading\u2026";
+    if (surfaces_.empty() && !freed_) return L"Loading\u2026";
     if (userPaused_) return L"Paused";
     if (locked_ || displayOff_ || asleep_) return L"Paused while you are away";
     if (onBattery_ && settings_.pauseOnBattery) return L"Paused to save battery";
-    if (std::all_of(surfaces_.begin(), surfaces_.end(), [](const Surface& s) { return s.covered; })) {
-        return L"Paused while a window covers the desktop";
-    }
+    if (OutOfSight()) return L"Paused while a window covers the desktop";
+    if (players_.empty()) return L"Loading\u2026";
+    if (!withName) return L"Playing";
     if (players_.size() == 1) return L"Playing " + FileName(players_[0]->path);
     return L"Playing " + std::to_wstring(players_.size()) + L" videos";
 }
@@ -480,7 +513,8 @@ void App::SetTarget(const std::wstring& monitorId) {
 }
 
 void App::Apply(const std::wstring& path) {
-    problem_.clear();
+    notice_.clear();
+    freed_ = false;
     failed_.clear();
     deviceFailures_ = attachAttempts_ = 0;
     if (!trying_) lastGood_ = settings_;
@@ -578,15 +612,20 @@ void App::OnMainWindowClosed() {
     }
 }
 
-void App::Report(const std::wstring& text) {
+void App::Report(const std::wstring& text, bool good) {
     Log(L"%s", text.c_str());
-    problem_ = text;
-    if (!window_) Balloon(text);
+    notice_ = text;
+    noticeIsGood_ = good;
+    if (window_) {
+        window_->Announce(text);
+    } else {
+        Balloon(text);
+    }
     Changed();
 }
 
-void App::ClearProblem() {
-    problem_.clear();
+void App::ClearNotice() {
+    notice_.clear();
     Changed();
 }
 
@@ -600,7 +639,7 @@ void App::Changed() {
 void App::CheckUpdates() {
     if (updateBusy_) return;
     updateBusy_ = true;
-    problem_.clear();
+    notice_.clear();
     CheckForUpdate(controller_);
     Changed();
 }
@@ -609,7 +648,7 @@ void App::OnUpdateResult(std::unique_ptr<UpdateResult> result) {
     updateBusy_ = false;
     switch (result->kind) {
         case UpdateResult::Kind::UpToDate:
-            Report(L"You have the newest version, " APP_VERSION L".");
+            Report(L"You have the newest version, " APP_VERSION L".", true);
             break;
         case UpdateResult::Kind::Failed:
             Report(result->message);
@@ -757,6 +796,15 @@ LRESULT App::OnMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) 
                 KillTimer(window, kCoverageTimer);
                 coverageTimer_ = false;
                 CheckCoverage();
+            } else if (wParam == kFreeTimer) {
+                KillTimer(window, kFreeTimer);
+                freeTimer_ = false;
+                if (OutOfSight() && !trying_ && !players_.empty()) {
+                    Log(L"Desktop out of sight; freeing the video's memory");
+                    freed_ = true;
+                    FreeVideo();
+                    Changed();
+                }
             }
             return 0;
         case WM_APP_PLAYER:

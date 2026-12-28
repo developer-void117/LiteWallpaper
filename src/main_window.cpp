@@ -2,11 +2,16 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <ole2.h>
+#include <uiautomation.h>
 #include <wincodec.h>
 #include <windowsx.h>
 
+#include <shellapi.h>
+
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 #include "app.h"
 #include "log.h"
@@ -16,21 +21,25 @@ namespace {
 
 constexpr wchar_t kClass[] = APP_ID L".Window";
 constexpr UINT kThumbnailReady = WM_APP + 20;
+constexpr UINT kScanDone = WM_APP + 21;    // wParam: scan number, lParam: std::vector<std::wstring>*
+constexpr UINT kInvokeItem = WM_APP + 22;  // wParam: AccessibleItem id
 constexpr size_t kMaxFiles = 500;
+constexpr size_t kMaxFolders = 1000;
+constexpr int kMaxDepth = 6;
 
 // Sizes in device-independent pixels.
 constexpr float kSidebar = 196;
 constexpr float kPad = 24;
-constexpr float kButton = 34;
+constexpr float kButton = 36;
 constexpr float kGap = 8;
-constexpr float kHero = 216;
+constexpr float kHero = 264;
 constexpr float kCardGap = 16;
-constexpr float kCardMin = 210;
-constexpr float kLabel = 38;
+constexpr float kCardMin = 220;
+constexpr UINT_PTR kAnimate = 1;
 constexpr float kRow = 72;
 constexpr float kNotice = 44;
-constexpr int kMinWidth = 900;
-constexpr int kMinHeight = 600;
+constexpr int kMinWidth = 940;
+constexpr int kMinHeight = 640;
 
 constexpr wchar_t kIconPictures[] = L"\uE8B9";
 constexpr wchar_t kIconSettings[] = L"\uE713";
@@ -58,6 +67,62 @@ bool IsVideo(const wchar_t* name) {
     const wchar_t* dot = wcsrchr(name, L'.');
     return dot && (_wcsicmp(dot, L".mp4") == 0 || _wcsicmp(dot, L".m4v") == 0);
 }
+
+// Videos in the folder and its subfolders. Links to other places are not followed.
+std::vector<std::wstring> ListVideos(const std::wstring& root) {
+    std::vector<std::wstring> files;
+    std::vector<std::pair<std::wstring, int>> folders;
+    if (!root.empty()) folders.push_back({root.ends_with(L'\\') ? root : root + L"\\", 0});
+    for (size_t i = 0; i < folders.size() && files.size() < kMaxFiles; ++i) {
+        const auto [base, depth] = folders[i];
+        WIN32_FIND_DATAW found{};
+        HANDLE search = FindFirstFileExW((base + L"*").c_str(), FindExInfoBasic, &found, FindExSearchNameMatch,
+                                         nullptr, FIND_FIRST_EX_LARGE_FETCH);
+        if (search == INVALID_HANDLE_VALUE) continue;
+        do {
+            const DWORD a = found.dwFileAttributes;
+            const bool link = (a & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(found.dwReserved0);
+            if ((a & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) || link) continue;
+            if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
+                if (IsVideo(found.cFileName)) files.push_back(base + found.cFileName);
+            } else if (found.cFileName[0] != L'.' && depth < kMaxDepth && folders.size() < kMaxFolders) {
+                folders.push_back({base + found.cFileName + L"\\", depth + 1});
+            }
+        } while (files.size() < kMaxFiles && FindNextFileW(search, &found));
+        FindClose(search);
+    }
+    std::sort(files.begin(), files.end(), [](const std::wstring& a, const std::wstring& b) {
+        return CompareStringEx(LOCALE_NAME_USER_DEFAULT, LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS, a.c_str(), -1,
+                               b.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN;
+    });
+    return files;
+}
+
+// "rainy-city_night.mp4" -> "Rainy city night"
+std::wstring Title(const std::wstring& path) {
+    std::wstring name = FileName(path);
+    name.resize(std::min(name.size(), name.find_last_of(L'.')));
+    if (name.find(L' ') == std::wstring::npos) {
+        std::replace_if(name.begin(), name.end(), [](wchar_t c) { return c == L'-' || c == L'_'; }, L' ');
+    }
+    if (!name.empty()) CharUpperBuffW(name.data(), 1);
+    return name;
+}
+
+D2D1_COLOR_F Fade(D2D1_COLOR_F color, float opacity) {
+    color.a *= opacity;
+    return color;
+}
+
+float Mix(float a, float b, float t) { return a + (b - a) * t; }
+
+D2D1_COLOR_F Mix(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float t) {
+    return {Mix(a.r, b.r, t), Mix(a.g, b.g, t), Mix(a.b, b.b, t), Mix(a.a, b.a, t)};
+}
+
+float Ease(float t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
+
+D2D1_RECT_F Grow(const D2D1_RECT_F& r, float by) { return {r.left - by, r.top - by, r.right + by, r.bottom + by}; }
 
 bool Contains(const D2D1_RECT_F& r, float x, float y) {
     return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
@@ -103,7 +168,7 @@ bool MainWindow::Create() {
         fonts->FindFamilyName(L"Segoe Fluent Icons", &fontIndex, &fluent);
     }
     const wchar_t* icons = fluent ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
-    if (!format(24, DWRITE_FONT_WEIGHT_SEMI_BOLD, title_) || !format(16, DWRITE_FONT_WEIGHT_SEMI_BOLD, heading_) ||
+    if (!format(30, DWRITE_FONT_WEIGHT_BOLD, display_) || !format(24, DWRITE_FONT_WEIGHT_SEMI_BOLD, title_) || !format(16, DWRITE_FONT_WEIGHT_SEMI_BOLD, heading_) ||
         !format(14, DWRITE_FONT_WEIGHT_NORMAL, body_) || !format(12, DWRITE_FONT_WEIGHT_NORMAL, small_) ||
         !format(16, DWRITE_FONT_WEIGHT_NORMAL, icon_, icons) || !format(26, DWRITE_FONT_WEIGHT_NORMAL, bigIcon_, icons)) {
         return false;
@@ -121,13 +186,17 @@ bool MainWindow::Create() {
         return false;
     }
     const int dpi = static_cast<int>(GetDpiForWindow(window_));
-    const int width = std::min(MulDiv(1120, dpi, 96), static_cast<int>(work.right - work.left));
-    const int height = std::min(MulDiv(760, dpi, 96), static_cast<int>(work.bottom - work.top));
+    const int width = std::min(MulDiv(1160, dpi, 96), static_cast<int>(work.right - work.left));
+    const int height = std::min(MulDiv(820, dpi, 96), static_cast<int>(work.bottom - work.top));
     SetWindowPos(window_, nullptr, (work.left + work.right - width) / 2, (work.top + work.bottom - height) / 2, width,
                  height, SWP_NOZORDER | SWP_NOACTIVATE);
     ApplyTheme();
+    DragAcceptFiles(window_, TRUE);
+    BOOL motion = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
+    motion_ = motion != FALSE;
     loader_ = std::make_unique<ThumbnailLoader>(window_, kThumbnailReady);
-    ScanFolder(true);
+    ScanFolder();
     return true;
 }
 
@@ -138,58 +207,72 @@ void MainWindow::Activate() {
 
 void MainWindow::Refresh() {
     LayOut();
+    SetMood();
+    StartAnimation();
     InvalidateRect(window_, nullptr, FALSE);
 }
 
 void MainWindow::ReloadFolder() {
     thumbnails_.clear();
     bitmaps_.clear();
+    moods_.clear();
     scroll_ = 0;
-    ScanFolder(true);
+    ScanFolder();
 }
 
 void MainWindow::ApplyTheme() {
     const bool light = SystemUsesLightTheme();
     theme_ = light ? Theme{Rgb(0xFAFAFC), Rgb(0xF0F1F6), Rgb(0xFFFFFF), Rgb(0xECEDF4), Rgb(0xDDDFE8), Rgb(0x191A20),
-                           Rgb(0x5B5F6E), Rgb(0x4C5BE0), Rgb(0x8A45D6), Rgb(0xFFFFFF), Rgb(0xFFF0D2)}
+                           Rgb(0x5B5F6E), Rgb(0x4C5BE0), Rgb(0x8A45D6), Rgb(0xFFFFFF), Rgb(0xFFF0D2),
+                           Rgb(0xDDF3E4)}
                    : Theme{Rgb(0x14151A), Rgb(0x1B1C23), Rgb(0x22242C), Rgb(0x2D3039), Rgb(0x353844), Rgb(0xF2F3F7),
-                           Rgb(0xA0A5B5), Rgb(0x8E9BFF), Rgb(0xC48BFF), Rgb(0x11131C), Rgb(0x43351A)};
+                           Rgb(0xA0A5B5), Rgb(0x8E9BFF), Rgb(0xC48BFF), Rgb(0x11131C), Rgb(0x43351A),
+                           Rgb(0x1C3B2A)};
+    // Panels let some of the backdrop through.
+    theme_.sidebar.a = light ? 0.55f : 0.42f;
+    theme_.card.a = light ? 0.72f : 0.58f;
+    theme_.hover.a = light ? 0.90f : 0.80f;
+    theme_.border = light ? D2D1::ColorF(0x1A1C2C, 0.12f) : D2D1::ColorF(0xFFFFFF, 0.10f);
+    ambience_ = light ? 0.30f : 0.50f;
+    const auto mood = moods_.find(shown_);
+    if (mood != moods_.end() && mood->second.colorful) {
+        const float lightness = light ? 0.42f : 0.74f;
+        theme_.accent = Rgb(HslToRgb(mood->second.hue, light ? 0.70f : 0.88f, lightness));
+        theme_.accent2 = Rgb(HslToRgb(mood->second.hue2, light ? 0.70f : 0.88f, lightness));
+    }
     const BOOL dark = !light;
     DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    const COLORREF caption = light ? RGB(0xF0, 0xF1, 0xF6) : RGB(0x1B, 0x1C, 0x23);
+    const COLORREF caption = light ? RGB(0xFA, 0xFA, 0xFC) : RGB(0x14, 0x15, 0x1A);
     DwmSetWindowAttribute(window_, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
     accent_.Reset();  // Made again in the new colors.
 }
 
-// Lists the folder when the window opens, or when it comes back to the front and the
-// folder has changed. Nothing is scanned in the background.
-void MainWindow::ScanFolder(bool force) {
-    const std::wstring& folder = app_.Config().folder;
-    WIN32_FILE_ATTRIBUTE_DATA info{};
-    if (!folder.empty()) GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &info);
-    if (!force && CompareFileTime(&info.ftLastWriteTime, &folderTime_) == 0) return;
-    folderTime_ = info.ftLastWriteTime;
+// Lists the folder when the window opens or comes back to the front. It runs on its own
+// thread because a big folder can take a moment, and never while the window is closed.
+void MainWindow::ScanFolder() {
+    ++scan_;
+    std::thread([window = window_, folder = app_.Config().folder, scan = scan_] {
+        auto files = std::make_unique<std::vector<std::wstring>>(ListVideos(folder));
+        if (PostMessageW(window, kScanDone, scan, reinterpret_cast<LPARAM>(files.get()))) files.release();
+    }).detach();
+}
 
-    files_.clear();
-    WIN32_FIND_DATAW found{};
-    const std::wstring base = folder.ends_with(L'\\') ? folder : folder + L"\\";
-    HANDLE search = folder.empty() ? INVALID_HANDLE_VALUE
-                                   : FindFirstFileExW((base + L"*").c_str(), FindExInfoBasic, &found, FindExSearchNameMatch, nullptr,
-                                     FIND_FIRST_EX_LARGE_FETCH);
-    if (search != INVALID_HANDLE_VALUE) {
-        do {
-            if (!(found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN)) &&
-                IsVideo(found.cFileName)) {
-                files_.push_back(base + found.cFileName);
-            }
-        } while (files_.size() < kMaxFiles && FindNextFileW(search, &found));
-        FindClose(search);
+void MainWindow::OnDrop(HDROP drop) {
+    std::wstring video;
+    const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+    for (UINT i = 0; i < count && video.empty(); ++i) {
+        std::wstring path(DragQueryFileW(drop, i, nullptr, 0), L'\0');
+        DragQueryFileW(drop, i, path.data(), static_cast<UINT>(path.size() + 1));
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        if (IsVideo(path.c_str()) && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) video = path;
     }
-    std::sort(files_.begin(), files_.end(), [](const std::wstring& a, const std::wstring& b) {
-        return CompareStringEx(LOCALE_NAME_USER_DEFAULT, LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS, a.c_str(), -1,
-                               b.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN;
-    });
-    Refresh();
+    DragFinish(drop);
+    if (video.empty()) {
+        app_.Report(L"That is not an MP4 file. Drop an MP4 to use it as your wallpaper.");
+    } else {
+        page_ = Page::Wallpapers;
+        app_.Apply(video);
+    }
 }
 
 D2D1_SIZE_F MainWindow::Size() const {
@@ -211,7 +294,8 @@ float MainWindow::Measure(const std::wstring& text, IDWriteTextFormat* format) c
 
 float MainWindow::ButtonWidth(const Control& c) const {
     const float text = c.text.empty() ? 0 : Measure(c.text, body_.Get());
-    if (c.look == Look::Toggle) return 44;
+    if (c.look == Look::Toggle) return 46;
+    if (c.look == Look::Segment) return text + 32;
     return (*c.icon ? (text > 0 ? text + 52 : 40) : text + 28);
 }
 
@@ -221,9 +305,11 @@ void MainWindow::Add(Control c) { controls_.push_back(std::move(c)); }
 void MainWindow::AddRight(float right, float y, std::vector<Control> items) {
     float x = right + kGap;
     for (const Control& c : items) x -= ButtonWidth(c) + kGap;
+    const float gap = items.front().look == Look::Segment ? 0 : kGap;  // Segments touch.
+    x += (kGap - gap) * static_cast<float>(items.size() - 1);
     for (Control& c : items) {
         c.rect = {x, y, x + ButtonWidth(c), y + kButton};
-        x = c.rect.right + kGap;
+        x = c.rect.right + gap;
         Add(std::move(c));
     }
 }
@@ -267,8 +353,8 @@ void MainWindow::LayOut() {
     const auto nav = [&](Action action, float y, const wchar_t* text, const wchar_t* icon, bool on) {
         Add({action, Look::Nav, {12, y, kSidebar - 12, y + 40}, text, icon, 0, on});
     };
-    nav(Action::ShowWallpapers, 72, L"My wallpapers", kIconPictures, page_ == Page::Wallpapers);
-    nav(Action::ShowSettings, 116, L"Settings", kIconSettings, page_ == Page::Settings);
+    nav(Action::ShowWallpapers, 80, L"My wallpapers", kIconPictures, page_ == Page::Wallpapers);
+    nav(Action::ShowSettings, 126, L"Settings", kIconSettings, page_ == Page::Settings);
     nav(Action::Exit, size.height - 84, L"Exit app", kIconExit, false);
 
     if (page_ == Page::Wallpapers) {
@@ -276,7 +362,7 @@ void MainWindow::LayOut() {
     } else {
         LayOutSettings();
     }
-    if (!app_.Problem().empty()) {
+    if (!app_.Notice().empty()) {
         AddRight(size.width - kPad - 6, size.height - kNotice - 7, {{Action::Dismiss, Look::Button, {}, L"Dismiss"}});
     }
 
@@ -300,7 +386,7 @@ void MainWindow::LayOutWallpapers() {
                       app_.UserPaused() ? kIconPlay : kIconPause};
         Control remove{Action::Remove, Look::Glass, {}, L"Remove", kIconRemove};
         remove.enabled = !current.empty();
-        const float y = hero_.bottom - 20 - kButton;
+        const float y = hero_.bottom - 24 - kButton;
         pause.rect = {left + 24, y, left + 24 + ButtonWidth(pause), y + kButton};
         remove.rect = {pause.rect.right + kGap, y, pause.rect.right + kGap + ButtonWidth(remove), y + kButton};
         Add(pause);
@@ -328,8 +414,8 @@ void MainWindow::LayOutWallpapers() {
     AddRight(right, bar, {{noFolder ? Action::ChangeFolder : Action::OpenFolder, Look::Button, {},
                            noFolder ? L"Select folder" : L"Open folder", kIconFolder},
                           {Action::Choose, Look::Primary, {}, L"Select wallpaper", kIconAdd}});
-    grid_ = {kSidebar, bar + kButton + 10, size.width, size.height};
-    if (!app_.Problem().empty()) grid_.bottom -= kNotice + 16;
+    grid_ = {kSidebar, bar + kButton + 4, size.width, size.height};
+    if (!app_.Notice().empty()) grid_.bottom -= kNotice + 16;
 
     // Cards: videos in use from elsewhere first, then the folder.
     std::vector<std::wstring> all;
@@ -345,14 +431,14 @@ void MainWindow::LayOutWallpapers() {
     const float area = right - left;
     const int columns = std::max(1, static_cast<int>((area + kCardGap) / (kCardMin + kCardGap)));
     const float cardWidth = (area - kCardGap * (columns - 1)) / columns;
-    const float cardHeight = cardWidth * 9 / 16 + kLabel;
+    const float cardHeight = cardWidth * 5 / 8;
     const int rows = (static_cast<int>(all.size()) + columns - 1) / columns;
-    contentHeight_ = rows * (cardHeight + kCardGap) + 4;
+    contentHeight_ = rows * (cardHeight + kCardGap) + 12;
     scroll_ = std::clamp(scroll_, 0.0f, std::max(0.0f, contentHeight_ - (grid_.bottom - grid_.top)));
     bool missing = false;
     for (size_t i = 0; i < all.size(); ++i) {
         const float x = left + static_cast<int>(i % columns) * (cardWidth + kCardGap);
-        const float y = grid_.top + 4 + static_cast<int>(i / columns) * (cardHeight + kCardGap) - scroll_;
+        const float y = grid_.top + 12 + static_cast<int>(i / columns) * (cardHeight + kCardGap) - scroll_;
         Add({Action::Card, Look::Card, {x, y, x + cardWidth, y + cardHeight}, all[i], L"", i, app_.IsActive(all[i])});
         missing |= !thumbnails_.contains(all[i]);
     }
@@ -407,7 +493,8 @@ bool MainWindow::CreateTarget() {
     };
     const auto brushes = [&] {
         return gradient(theme_.accent, theme_.accent2, accent_) &&
-               gradient(D2D1::ColorF(0x07080C, 0.88f), D2D1::ColorF(0x07080C, 0.10f), shade_);
+               gradient(D2D1::ColorF(0x07080C, 0.72f), D2D1::ColorF(0x07080C, 0.0f), shade_) &&
+               gradient(D2D1::ColorF(0x07080C, 0.0f), D2D1::ColorF(0x07080C, 0.86f), shadeUp_);
     };
     // The app icon, at the exact pixel size it is drawn.
     const auto logo = [&] {
@@ -476,16 +563,151 @@ ID2D1Bitmap* MainWindow::Bitmap(const std::wstring& path) {
     return (bitmaps_[path] = bitmap).Get();
 }
 
-// Fills a rounded rectangle with the centre of the picture, cropped to its shape.
-void MainWindow::Picture(ID2D1Bitmap* bitmap, const D2D1_RECT_F& r, float radius) {
+// Fills a rounded rectangle with the picture, cropped to its shape. Keeps more of the
+// top than the bottom, because that is where faces and skylines usually are.
+void MainWindow::Picture(ID2D1Bitmap* bitmap, const D2D1_RECT_F& r, float radius, float zoom, float opacity) {
     ComPtr<ID2D1BitmapBrush> brush;
     if (FAILED(target_->CreateBitmapBrush(bitmap, &brush))) return;
     const D2D1_SIZE_F s = bitmap->GetSize();
-    const float w = r.right - r.left, h = r.bottom - r.top, scale = std::max(w / s.width, h / s.height);
+    const float w = r.right - r.left, h = r.bottom - r.top, scale = std::max(w / s.width, h / s.height) * zoom;
     brush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    brush->SetOpacity(opacity);
     brush->SetTransform(D2D1::Matrix3x2F(scale, 0, 0, scale, r.left + (w - s.width * scale) / 2,
-                                         r.top + (h - s.height * scale) / 2));
+                                         r.top + (h - s.height * scale) * 0.35f));
     target_->FillRoundedRectangle({r, radius, radius}, brush.Get());
+}
+
+void MainWindow::Shade(ID2D1LinearGradientBrush* brush, D2D1_POINT_2F from, D2D1_POINT_2F to, const D2D1_RECT_F& r,
+                       float radius) {
+    brush->SetStartPoint(from);
+    brush->SetEndPoint(to);
+    target_->FillRoundedRectangle({r, radius, radius}, brush);
+}
+
+// A soft light around a shape, from a few faint outlines.
+void MainWindow::Glow(const D2D1_RECT_F& r, float radius, float strength) {
+    for (int i = 1; i <= 6; ++i) {
+        const float step = static_cast<float>(i) * 1.6f;
+        Outline(Grow(r, step), radius + step, Fade(theme_.accent, strength * 0.20f / static_cast<float>(i)), 2.2f);
+    }
+}
+
+// The highlight that slides between the options of one setting.
+void MainWindow::DrawSlider(Action action) {
+    D2D1_RECT_F all{};
+    for (const Control& c : controls_) {
+        if (c.action != action || c.look != Look::Segment) continue;
+        if (all.right == 0) all = c.rect;
+        all.right = c.rect.right;
+    }
+    if (all.right == 0) return;
+    Fill(Grow(all, 4), 12, D2D1::ColorF(0x12141B, 0.72f));
+    Outline(Grow(all, 4), 12, D2D1::ColorF(0xFFFFFF, 0.18f), 1);
+    const auto slider = sliders_.find(action);
+    if (slider != sliders_.end()) FillAccent(slider->second.rect, 9, 1);
+}
+
+// ---------------------------------------------------------------- color and motion
+
+// Follows the current wallpaper: its picture, a blurred backdrop, and accents from its colors.
+void MainWindow::SetMood() {
+    const std::wstring current = Current();
+    if (current != shown_) {
+        previous_ = std::exchange(shown_, current);
+        backdropBefore_ = std::exchange(backdrop_, nullptr);
+        fade_ = motion_ ? 0.0f : 1.0f;
+        ApplyTheme();
+    } else if (!backdrop_ && moods_.contains(shown_)) {
+        ApplyTheme();  // The thumbnail has just arrived.
+    }
+}
+
+void MainWindow::PaintBackdrop() {
+    const D2D1_SIZE_F size = Size();
+    const D2D1_RECT_F all{0, 0, size.width, size.height};
+    target_->Clear(theme_.window);
+    const auto mood = moods_.find(shown_);
+    if (!backdrop_ && mood != moods_.end() && !mood->second.blurred.empty()) {
+        target_->CreateBitmap({Mood::kWidth, Mood::kHeight}, mood->second.blurred.data(), Mood::kWidth * 4,
+                              D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                                       D2D1_ALPHA_MODE_IGNORE)),
+                              &backdrop_);
+    }
+    const float t = Ease(fade_);
+    if (backdropBefore_ && t < 1) target_->DrawBitmap(backdropBefore_.Get(), all, ambience_ * (1 - t));
+    if (backdrop_) target_->DrawBitmap(backdrop_.Get(), all, ambience_ * t);
+    brush_->SetColor(theme_.sidebar);
+    target_->FillRectangle({0, 0, kSidebar, size.height}, brush_.Get());
+    brush_->SetColor(theme_.border);
+    target_->DrawLine({kSidebar, 0}, {kSidebar, size.height}, brush_.Get(), 1);
+}
+
+float MainWindow::Lit(size_t index) const {
+    const Control& c = controls_[index];
+    const auto it = lit_.find(static_cast<int>(c.action) * 1000 + static_cast<int>(c.index));
+    return it == lit_.end() ? 0 : it->second;
+}
+
+void MainWindow::StartAnimation() {
+    if (!animating_) {
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        lastFrame_ = now.QuadPart;
+        animating_ = SetTimer(window_, kAnimate, USER_TIMER_MINIMUM, nullptr) != 0;
+    }
+    if (!motion_) Animate();
+    InvalidateRect(window_, nullptr, FALSE);
+}
+
+// Moves everything a little closer to where it should be. Stops the timer once it is there.
+void MainWindow::Animate() {
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    const float elapsed = motion_ ? std::min(0.05f, static_cast<float>(now.QuadPart - lastFrame_) /
+                                                        static_cast<float>(frequency.QuadPart))
+                                  : 10.0f;
+    lastFrame_ = now.QuadPart;
+    bool moving = false;
+    const auto approach = [&](float& value, float goal, float seconds) {
+        const float step = elapsed / seconds;
+        value = std::abs(goal - value) <= step ? goal : value + (goal > value ? step : -step);
+        moving |= value != goal;
+    };
+    std::map<int, float> lit;  // Rebuilt, so controls that are gone are forgotten.
+    for (size_t i = 0; i < controls_.size(); ++i) {
+        const Control& c = controls_[i];
+        const int id = static_cast<int>(c.action) * 1000 + static_cast<int>(c.index);
+        float value = Lit(i);
+        approach(value, hot_ == static_cast<int>(i) && c.enabled ? 1.0f : 0.0f, 0.14f);
+        if (value > 0) lit[id] = value;
+        if (c.look == Look::Toggle) {
+            approach(switched_.try_emplace(id, c.on ? 1.0f : 0.0f).first->second, c.on ? 1.0f : 0.0f, 0.16f);
+        }
+        if (c.look == Look::Segment && c.on) {
+            const auto [it, fresh] = sliders_.try_emplace(c.action, Slider{c.index, c.rect});
+            Slider& s = it->second;
+            const bool moved = s.rect.top != c.rect.top;  // The window was resized: just follow.
+            const float pull = fresh || moved ? 1 : 1 - std::exp(-elapsed * 18);
+            s.selected = c.index;
+            s.rect = {Mix(s.rect.left, c.rect.left, pull), c.rect.top, Mix(s.rect.right, c.rect.right, pull),
+                      c.rect.bottom};
+            if (std::abs(s.rect.left - c.rect.left) < 0.3f && std::abs(s.rect.right - c.rect.right) < 0.3f) {
+                s.rect = c.rect;
+            } else {
+                moving = true;
+            }
+        }
+    }
+    lit_ = std::move(lit);
+    approach(fade_, 1, 0.45f);
+    approach(enter_, 1, 0.28f);
+    if (fade_ == 1) backdropBefore_.Reset();
+    if (!moving && animating_) {
+        KillTimer(window_, kAnimate);
+        animating_ = false;
+    }
+    InvalidateRect(window_, nullptr, FALSE);
 }
 
 void MainWindow::FillAccent(const D2D1_RECT_F& r, float radius, float opacity) {
@@ -495,125 +717,158 @@ void MainWindow::FillAccent(const D2D1_RECT_F& r, float radius, float opacity) {
     target_->FillRoundedRectangle({r, radius, radius}, accent_.Get());
 }
 
-void MainWindow::DrawCard(const Control& c, bool hot) {
-    Fill(c.rect, 10, hot ? theme_.hover : theme_.card);
-    const D2D1_RECT_F picture{c.rect.left + 5, c.rect.top + 5, c.rect.right - 5, c.rect.bottom - kLabel};
+void MainWindow::DrawCard(const Control& c, float lit) {
+    lit = Ease(lit);
+    const D2D1_RECT_F r = Grow(c.rect, 2 * lit);
+    if (c.on) Glow(r, 14, 1);
+    Fill(r, 14, theme_.card);
     if (ID2D1Bitmap* bitmap = Bitmap(c.text)) {
-        Picture(bitmap, picture, 7);
+        Picture(bitmap, r, 14, 1 + 0.06f * lit);
     } else {
-        Fill(picture, 7, theme_.window);
-        Text(kIconPictures, bigIcon_.Get(), picture, theme_.muted, DWRITE_TEXT_ALIGNMENT_CENTER);
-    }
-    if (hot && !c.on) {
-        const D2D1_POINT_2F mid{(picture.left + picture.right) / 2, (picture.top + picture.bottom) / 2};
-        brush_->SetColor(D2D1::ColorF(0x07080C, 0.65f));
-        target_->FillEllipse({mid, 24, 24}, brush_.Get());
-        Text(kIconApply, icon_.Get(), {mid.x - 24, mid.y - 24, mid.x + 24, mid.y + 24}, Rgb(0xFFFFFF),
+        Text(kIconPictures, bigIcon_.Get(), {r.left, r.top, r.right, r.bottom - 24}, theme_.muted,
              DWRITE_TEXT_ALIGNMENT_CENTER);
     }
+    Shade(shadeUp_.Get(), {0, Mix(r.top, r.bottom, 0.45f)}, {0, r.bottom}, r, 14);
+    Text(Title(c.text), body_.Get(), {r.left + 16, r.bottom - 40, r.right - 16, r.bottom - 8}, Rgb(0xFFFFFF));
 
-    D2D1_RECT_F label{c.rect.left + 14, picture.bottom, c.rect.right - 12, c.rect.bottom};
     if (c.on) {
         const std::wstring badge = L"In use";
-        const float w = Measure(badge, small_.Get()) + 18;
-        const D2D1_RECT_F pill{label.right - w, label.top + 9, label.right, label.bottom - 8};
-        FillAccent(pill, 10, 1);
+        const D2D1_RECT_F pill{r.left + 12, r.top + 12, r.left + 32 + Measure(badge, small_.Get()), r.top + 34};
+        FillAccent(pill, 11, 1);
         Text(badge, small_.Get(), pill, theme_.onAccent, DWRITE_TEXT_ALIGNMENT_CENTER);
-        label.right = pill.left - 8;
+        accent_->SetStartPoint({r.left, r.top});
+        accent_->SetEndPoint({r.right, r.bottom});
+        accent_->SetOpacity(1);
+        target_->DrawRoundedRectangle({Grow(r, -1), 13, 13}, accent_.Get(), 2.5f);
+    } else {
+        Outline(r, 14, Mix(D2D1::ColorF(0xFFFFFF, 0.12f), D2D1::ColorF(0xFFFFFF, 0.55f), lit), 1.2f);
+        const D2D1_POINT_2F mid{(r.left + r.right) / 2, (r.top + r.bottom) / 2 - 4};
+        const D2D1_RECT_F apply{mid.x - 42, mid.y - 18, mid.x + 42, mid.y + 18};
+        if (lit > 0) {
+            FillAccent(apply, 18, lit);
+            Text(L"Apply", body_.Get(), apply, Fade(theme_.onAccent, lit), DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
     }
-    Text(FileName(c.text), body_.Get(), label, theme_.text);
-    Outline(c.rect, 10, c.on ? theme_.accent : theme_.border, c.on ? 2.0f : 1.0f);
 }
 
 void MainWindow::DrawControl(size_t index) {
     const Control& c = controls_[index];
-    const bool hot = hot_ == static_cast<int>(index) && c.enabled;
+    const float lit = Lit(index);
     const float mid = (c.rect.top + c.rect.bottom) / 2;
     D2D1_COLOR_F color = theme_.text;
     switch (c.look) {
         case Look::Card:
-            DrawCard(c, hot);
+            DrawCard(c, lit);
             break;
         case Look::Nav:
-            if (c.on || hot) Fill(c.rect, 7, theme_.hover);
-            if (c.on) FillAccent({c.rect.left, mid - 9, c.rect.left + 3, mid + 9}, 1.5f, 1);
-            Text(c.icon, icon_.Get(), {c.rect.left + 14, c.rect.top, c.rect.left + 38, c.rect.bottom},
-                 c.on ? theme_.accent : theme_.muted);
-            Text(c.text, body_.Get(), {c.rect.left + 44, c.rect.top, c.rect.right - 8, c.rect.bottom}, theme_.text);
+            if (c.on) {
+                FillAccent(c.rect, 10, 0.20f);
+                FillAccent({c.rect.left, mid - 10, c.rect.left + 4, mid + 10}, 2, 1);
+            }
+            if (lit > 0) Fill(c.rect, 10, Fade(theme_.hover, lit * (c.on ? 0.4f : 0.9f)));
+            Text(c.icon, icon_.Get(), {c.rect.left + 16, c.rect.top, c.rect.left + 40, c.rect.bottom},
+                 c.on ? theme_.accent : Mix(theme_.muted, theme_.text, lit));
+            Text(c.text, body_.Get(), {c.rect.left + 46, c.rect.top, c.rect.right - 8, c.rect.bottom}, theme_.text);
             break;
         case Look::Toggle: {
-            const D2D1_RECT_F track{c.rect.right - 44, mid - 11, c.rect.right, mid + 11};
-            if (c.on) {
-                FillAccent(track, 11, hot ? 0.88f : 1.0f);
-            } else {
-                Fill(track, 11, hot ? theme_.hover : theme_.window);
-                Outline(track, 11, theme_.muted, 1);
-            }
-            brush_->SetColor(c.on ? theme_.onAccent : theme_.muted);
-            target_->FillEllipse({{c.on ? track.right - 11 : track.left + 11, mid}, 7, 7}, brush_.Get());
+            const auto it = switched_.find(static_cast<int>(c.action) * 1000 + static_cast<int>(c.index));
+            const float on = Ease(it == switched_.end() ? (c.on ? 1.0f : 0.0f) : it->second);
+            const D2D1_RECT_F track{c.rect.right - 46, mid - 12, c.rect.right, mid + 12};
+            if (on > 0) Glow(track, 12, on * 0.5f);
+            Fill(track, 12, Fade(theme_.hover, 1 - on));
+            Outline(track, 12, Fade(theme_.muted, 1 - on), 1);
+            FillAccent(track, 12, on);
+            brush_->SetColor(Mix(theme_.muted, theme_.onAccent, on));
+            const float radius = 7 + lit;
+            target_->FillEllipse({{Mix(track.left + 12, track.right - 12, on), mid}, radius, radius}, brush_.Get());
             break;
         }
+        case Look::Segment:
+            Text(c.text, body_.Get(), c.rect, c.on ? theme_.onAccent : Mix(Rgb(0xC9CDDA), Rgb(0xFFFFFF), lit),
+                 DWRITE_TEXT_ALIGNMENT_CENTER);
+            break;
         default: {
-            const bool accent = c.look == Look::Primary || (c.look == Look::Segment && c.on);
-            // These sit on top of the preview picture, so they do not follow the theme.
-            const bool overlay = c.look == Look::Glass || c.look == Look::Segment;
-            if (accent) {
-                FillAccent(c.rect, 7, !c.enabled ? 0.4f : hot ? 0.86f : 1.0f);
+            if (c.look == Look::Primary) {
+                if (c.enabled) Glow(c.rect, 10, 0.35f + 0.65f * lit);
+                FillAccent(c.rect, 10, c.enabled ? 1.0f : 0.4f);
+                if (lit > 0) Fill(c.rect, 10, D2D1::ColorF(0xFFFFFF, 0.16f * lit));
                 color = theme_.onAccent;
-            } else if (overlay) {
-                Fill(c.rect, 7, D2D1::ColorF(hot ? 0x3A3D4A : 0x1C1E26, 0.82f));
-                Outline(c.rect, 7, D2D1::ColorF(0xFFFFFF, 0.22f), 1);
+            } else if (c.look == Look::Glass) {  // On top of the preview, so it ignores the theme.
+                Fill(c.rect, 10, Mix(D2D1::ColorF(0x12141B, 0.60f), D2D1::ColorF(0x4A4F60, 0.80f), lit));
+                Outline(c.rect, 10, D2D1::ColorF(0xFFFFFF, 0.20f + 0.25f * lit), 1);
                 color = Rgb(0xFFFFFF);
             } else {
-                Fill(c.rect, 7, hot ? theme_.hover : theme_.card);
-                Outline(c.rect, 7, theme_.border, 1);
+                Fill(c.rect, 10, Mix(theme_.card, theme_.hover, lit));
+                Outline(c.rect, 10, theme_.border, 1);
             }
-            if (!c.enabled && !accent) color.a = 0.4f;
+            if (!c.enabled) color.a = 0.5f;
             D2D1_RECT_F label = c.rect;
             if (*c.icon) {
-                Text(c.icon, icon_.Get(), {c.rect.left + 13, c.rect.top, c.rect.left + 31, c.rect.bottom}, color);
+                Text(c.icon, icon_.Get(), {c.rect.left + 14, c.rect.top, c.rect.left + 32, c.rect.bottom}, color);
                 label.left += 38;
             }
             Text(c.text, body_.Get(), label, color,
                  *c.icon ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_CENTER);
         }
     }
-    if (showFocus_ && focus_ == static_cast<int>(index)) {
-        Outline({c.rect.left - 3, c.rect.top - 3, c.rect.right + 3, c.rect.bottom + 3}, 10, theme_.text, 2);
+    if (showFocus_ && focus_ == static_cast<int>(index)) Outline(Grow(c.rect, 3), 13, theme_.text, 2);
+}
+
+// Drifting circles of light for the preview when there is no wallpaper yet.
+void MainWindow::PaintOrbs() {
+    ComPtr<ID2D1RoundedRectangleGeometry> shape;
+    ComPtr<ID2D1Layer> layer;
+    if (FAILED(d2d_->CreateRoundedRectangleGeometry({hero_, 18, 18}, &shape)) || FAILED(target_->CreateLayer(&layer))) {
+        return;
     }
+    target_->PushLayer(D2D1::LayerParameters(hero_, shape.Get()), layer.Get());
+    const float w = hero_.right - hero_.left, h = hero_.bottom - hero_.top;
+    constexpr struct { float x, y, size, light; } orbs[] = {
+        {0.92f, 0.10f, 0.95f, 0.10f}, {0.78f, 0.85f, 0.60f, 0.12f}, {0.60f, 0.20f, 0.30f, 0.10f}, {0.95f, 0.75f, 0.22f, 0.20f}};
+    for (const auto& orb : orbs) {
+        brush_->SetColor(D2D1::ColorF(0xFFFFFF, orb.light));
+        target_->FillEllipse({{hero_.left + w * orb.x, hero_.top + h * orb.y}, h * orb.size, h * orb.size}, brush_.Get());
+    }
+    target_->PopLayer();
 }
 
 void MainWindow::PaintHero() {
-    const std::wstring current = Current();
-    const bool active = app_.HasWallpaper() && !current.empty();
-    const float left = hero_.left + 24;
-    ID2D1Bitmap* bitmap = active ? Bitmap(current) : nullptr;
-    if (bitmap) {
-        Picture(bitmap, hero_, 12);
-    } else {
-        FillAccent(hero_, 12, 1);
-    }
-    // Darkened from the left so white text is readable on any picture.
-    shade_->SetStartPoint({hero_.left, 0});
-    shade_->SetEndPoint({hero_.right, 0});
-    target_->FillRoundedRectangle({hero_, 12, 12}, shade_.Get());
+    const float left = hero_.left + 28, right = hero_.right - 28, t = Ease(fade_);
+    const bool active = !shown_.empty();
+    Glow(hero_, 18, 0.45f);
+    ID2D1Bitmap* before = previous_.empty() ? nullptr : Bitmap(previous_);
+    ID2D1Bitmap* bitmap = active ? Bitmap(shown_) : nullptr;
+    FillAccent(hero_, 18, 1);
+    if (!active) PaintOrbs();
+    if (before && t < 1) Picture(before, hero_, 18, 1, bitmap ? 1 : 1 - t);
+    if (bitmap) Picture(bitmap, hero_, 18, 1.04f - 0.04f * t, t);
+    // Darkened at the left and bottom, so white text is readable on any picture.
+    Shade(shade_.Get(), {hero_.left, 0}, {Mix(hero_.left, hero_.right, 0.75f), 0}, hero_, 18);
+    Shade(shadeUp_.Get(), {0, Mix(hero_.top, hero_.bottom, 0.35f)}, {0, hero_.bottom}, hero_, 18);
+    Outline(hero_, 18, D2D1::ColorF(0xFFFFFF, 0.16f), 1);
 
-    const float textRight = hero_.right - 24;
-    if (active) {
-        const std::wstring name = FileName(current);
-        Text(name.substr(0, name.find_last_of(L'.')), title_.Get(), {left, hero_.top + 62, textRight, hero_.top + 98},
-             Rgb(0xFFFFFF));
-        Text(app_.Status(), body_.Get(), {left, hero_.top + 98, textRight, hero_.top + 122}, Rgb(0xD5D8E3));
-    } else {
-        Text(L"Select live wallpaper", title_.Get(), {left, hero_.top + 72, textRight, hero_.top + 108},
-             Rgb(0xFFFFFF));
+    if (!active) {
+        Text(L"Select live wallpaper", display_.Get(), {left, hero_.top + 92, right, hero_.top + 134}, Rgb(0xFFFFFF));
         Text(L"Your Windows wallpaper is showing until you select one.", body_.Get(),
-             {left, hero_.top + 110, textRight, hero_.top + 134}, Rgb(0xD5D8E3));
+             {left, hero_.top + 136, right, hero_.top + 160}, Rgb(0xE3E5EE));
+        return;
     }
+    // Status, with a dot that is green while the video plays.
+    const std::wstring status = app_.Status(false);
+    const float y = hero_.bottom - 24 - kButton - 84;
+    const D2D1_RECT_F chip{left - 4, y, left + 36 + Measure(status, small_.Get()), y + 26};
+    Fill(chip, 13, D2D1::ColorF(0x12141B, 0.66f));
+    Outline(chip, 13, D2D1::ColorF(0xFFFFFF, 0.16f), 1);
+    brush_->SetColor(app_.Playing() ? Rgb(0x5BE49B) : Rgb(0xFFC66B));
+    target_->FillEllipse({{chip.left + 14, y + 13}, 4, 4}, brush_.Get());
+    Text(status, small_.Get(), {chip.left + 26, y, chip.right, y + 26}, Rgb(0xFFFFFF));
+    Text(Title(shown_), display_.Get(), {left, y + 30, right, y + 72}, Rgb(0xFFFFFF));
 }
 
 void MainWindow::PaintWallpapers() {
     PaintHero();
+    DrawSlider(Action::Fit);
+    DrawSlider(Action::Target);
     const float left = kSidebar + kPad, right = Size().width - kPad;
     size_t count = 0;
     float limit = right;
@@ -638,8 +893,8 @@ void MainWindow::PaintWallpapers() {
         Text(kIconPictures, bigIcon_.Get(), {left, mid - 66, right, mid - 30}, theme_.muted, DWRITE_TEXT_ALIGNMENT_CENTER);
         Text(L"No wallpapers here yet", heading_.Get(), {left, mid - 24, right, mid}, theme_.text,
              DWRITE_TEXT_ALIGNMENT_CENTER);
-        Text(app_.Config().folder.empty() ? L"Select a wallpaper, or select a folder that has your MP4 files."
-                                          : L"Select a wallpaper, or put MP4 files in your folder.",
+        Text(app_.Config().folder.empty() ? L"Drop an MP4 file here, select a wallpaper, or select a folder of MP4 files."
+                                          : L"Drop an MP4 file here, select a wallpaper, or put MP4 files in your folder.",
              body_.Get(), {left, mid + 2, right, mid + 26},
              theme_.muted, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
@@ -655,18 +910,20 @@ void MainWindow::PaintWallpapers() {
 void MainWindow::PaintSettings() {
     Text(L"Settings", title_.Get(), {kSidebar + kPad, 20, Size().width - kPad, 60}, theme_.text);
     for (const Row& row : rows_) {
-        Fill(row.rect, 10, theme_.card);
-        Outline(row.rect, 10, theme_.border, 1);
+        Fill(row.rect, 14, theme_.card);
+        Outline(row.rect, 14, theme_.border, 1);
         float limit = row.rect.right - 16;
         for (const Control& c : controls_) {
             if (c.rect.top > row.rect.top && c.rect.bottom < row.rect.bottom && c.rect.left > row.rect.left) {
                 limit = std::min(limit, c.rect.left - 16);
             }
         }
-        Text(row.icon, icon_.Get(), {row.rect.left + 20, row.rect.top, row.rect.left + 44, row.rect.bottom},
-             theme_.accent);
-        Text(row.title, body_.Get(), {row.rect.left + 56, row.rect.top + 12, limit, row.rect.top + 32}, theme_.text);
-        Text(row.detail, small_.Get(), {row.rect.left + 56, row.rect.top + 33, limit, row.rect.top + 51},
+        const float mid = (row.rect.top + row.rect.bottom) / 2;
+        const D2D1_RECT_F tile{row.rect.left + 14, mid - 19, row.rect.left + 52, mid + 19};
+        FillAccent(tile, 10, 0.22f);
+        Text(row.icon, icon_.Get(), tile, theme_.accent, DWRITE_TEXT_ALIGNMENT_CENTER);
+        Text(row.title, body_.Get(), {row.rect.left + 68, row.rect.top + 12, limit, row.rect.top + 32}, theme_.text);
+        Text(row.detail, small_.Get(), {row.rect.left + 68, row.rect.top + 33, limit, row.rect.top + 51},
              theme_.muted);
     }
 }
@@ -677,45 +934,113 @@ void MainWindow::Paint() {
     if (CreateTarget()) {
         const D2D1_SIZE_F size = Size();
         target_->BeginDraw();
-        target_->Clear(theme_.window);
-        brush_->SetColor(theme_.sidebar);
-        target_->FillRectangle({0, 0, kSidebar, size.height}, brush_.Get());
-
+        PaintBackdrop();
         const D2D1_RECT_F logo{20, 20, 50, 50};
         if (logo_) target_->DrawBitmap(logo_.Get(), logo);
         Text(L"LiteWallpaper", heading_.Get(), {60, 20, kSidebar - 8, 50}, theme_.text);
         Text(L"Version " APP_VERSION, small_.Get(), {26, size.height - 38, kSidebar - 8, size.height - 16},
              theme_.muted);
 
+        // A new page slides up into place.
+        target_->SetTransform(D2D1::Matrix3x2F::Translation(0, 18 * (1 - Ease(enter_))));
         if (page_ == Page::Wallpapers) {
             PaintWallpapers();
         } else {
             PaintSettings();
         }
-        if (!app_.Problem().empty()) {
+        for (size_t i = 0; i < controls_.size(); ++i) {
+            const Control& c = controls_[i];
+            if (c.look != Look::Card && c.look != Look::Nav && c.action != Action::Dismiss) DrawControl(i);
+        }
+        target_->SetTransform(D2D1::Matrix3x2F::Identity());
+        if (!app_.Notice().empty()) {
             const D2D1_RECT_F bar{kSidebar + kPad, size.height - kNotice - 12, size.width - kPad, size.height - 12};
-            Fill(bar, 8, theme_.notice);
+            Fill(bar, 8, app_.NoticeIsGood() ? theme_.good : theme_.notice);
             float limit = bar.right;
             for (const Control& c : controls_) {
                 if (c.action == Action::Dismiss) limit = c.rect.left - 12;
             }
-            Text(app_.Problem(), body_.Get(), {bar.left + 16, bar.top, limit, bar.bottom}, theme_.text);
+            Text(app_.Notice(), body_.Get(), {bar.left + 16, bar.top, limit, bar.bottom}, theme_.text);
         }
         for (size_t i = 0; i < controls_.size(); ++i) {
-            if (controls_[i].look != Look::Card) DrawControl(i);
+            if (controls_[i].look == Look::Nav || controls_[i].action == Action::Dismiss) DrawControl(i);
         }
         if (target_->EndDraw() == D2DERR_RECREATE_TARGET) {
             thumbnails_.clear();
             bitmaps_.clear();
             logo_.Reset();
+            backdrop_.Reset();
+            backdropBefore_.Reset();
             accent_.Reset();
             shade_.Reset();
+            shadeUp_.Reset();
             brush_.Reset();
             target_.Reset();
             Refresh();
         }
     }
     EndPaint(window_, &ps);
+}
+
+// ---------------------------------------------------------------- screen readers
+
+namespace {
+constexpr int kTextIds = 1000000;  // Items that are only text, above every control's id.
+}
+
+std::vector<AccessibleItem> MainWindow::AccessibleItems() const {
+    std::vector<AccessibleItem> items;
+    const float scale = GetDpiForWindow(window_) / 96.0f;
+    const auto place = [&](const D2D1_RECT_F& r) {
+        RECT out{std::lround(r.left * scale), std::lround(r.top * scale), std::lround(r.right * scale),
+                 std::lround(r.bottom * scale)};
+        MapWindowPoints(window_, nullptr, reinterpret_cast<POINT*>(&out), 2);
+        return out;
+    };
+    int textId = kTextIds;
+    const auto text = [&](const std::wstring& name, const D2D1_RECT_F& r) {
+        items.push_back({textId++, AccessibleItem::Kind::Text, name, place(r)});
+    };
+    if (!app_.Notice().empty()) {
+        text(app_.Notice(), {kSidebar + kPad, Size().height - kNotice - 12, Size().width - kPad, Size().height - 12});
+    }
+    if (page_ == Page::Wallpapers) {
+        const std::wstring current = Current();
+        text(current.empty() ? app_.Status() : FileName(current) + L". " + app_.Status(), hero_);
+    }
+    for (size_t i = 0; i < controls_.size(); ++i) {
+        const Control& c = controls_[i];
+        AccessibleItem item;
+        item.id = static_cast<int>(c.action) * 1000 + static_cast<int>(c.index);
+        item.kind = c.look == Look::Toggle ? AccessibleItem::Kind::Toggle : AccessibleItem::Kind::Button;
+        item.name = c.look == Look::Card ? FileName(c.text) : c.text;
+        for (const Row& row : rows_) {
+            if (c.rect.top > row.rect.top && c.rect.bottom < row.rect.bottom && c.rect.left > row.rect.left) {
+                item.name = row.title + (c.text.empty() ? L"" : L": " + c.text) + L". " + row.detail;
+            }
+        }
+        if (c.on && c.look == Look::Card) item.name += L", in use";
+        if (c.on && (c.look == Look::Nav || c.look == Look::Segment)) item.name += L", selected";
+        item.screen = place(c.rect);
+        item.enabled = c.enabled;
+        item.focused = focus_ == static_cast<int>(i);
+        item.on = c.on;
+        item.offscreen = c.look == Look::Card && (c.rect.bottom <= grid_.top || c.rect.top >= grid_.bottom);
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+// Posted, because an action can open a dialog and the screen reader is waiting for an answer.
+void MainWindow::AccessibleInvoke(int id) { PostMessageW(window_, kInvokeItem, static_cast<WPARAM>(id), 0); }
+
+void MainWindow::AccessibleFocus(int id) {
+    for (size_t i = 0; i < controls_.size(); ++i) {
+        if (static_cast<int>(controls_[i].action) * 1000 + static_cast<int>(controls_[i].index) == id) {
+            SetFocusTo(static_cast<int>(i));
+            return;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- input
@@ -738,6 +1063,7 @@ void MainWindow::Invoke(size_t index) {
         case Action::ShowWallpapers:
         case Action::ShowSettings:
             page_ = c.action == Action::ShowSettings ? Page::Settings : Page::Wallpapers;
+            enter_ = motion_ ? 0.0f : 1.0f;
             return Refresh();
         case Action::Pause: return app_.TogglePause();
         case Action::Remove: return app_.RemoveWallpaper();
@@ -750,7 +1076,7 @@ void MainWindow::Invoke(size_t index) {
         case Action::Startup: return app_.SetStartup(!c.on);
         case Action::Battery: return app_.SetPauseOnBattery(!c.on);
         case Action::Update: return app_.CheckUpdates();
-        case Action::Dismiss: return app_.ClearProblem();
+        case Action::Dismiss: return app_.ClearNotice();
         case Action::Exit: PostMessageW(FindWindowW(kControllerClass, nullptr), WM_CLOSE, 0, 0); return;
     }
 }
@@ -763,10 +1089,16 @@ void MainWindow::MoveFocus(int step) {
         next = (next + step + count) % count;
         if (controls_[next].enabled) break;
     }
-    focus_ = next;
+    SetFocusTo(next);
+}
+
+void MainWindow::SetFocusTo(int index) {
+    focus_ = index;
     showFocus_ = true;
-    if (controls_[next].look == Look::Card) {
-        const D2D1_RECT_F r = controls_[next].rect;
+    accessibility_.FocusMoved(static_cast<int>(controls_[index].action) * 1000 +
+                              static_cast<int>(controls_[index].index));
+    if (controls_[index].look == Look::Card) {
+        const D2D1_RECT_F r = controls_[index].rect;
         if (r.top < grid_.top + 4) ScrollTo(scroll_ - (grid_.top + 4 - r.top));
         if (r.bottom > grid_.bottom - 4) ScrollTo(scroll_ + r.bottom - grid_.bottom + 4);
     }
@@ -803,7 +1135,7 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_ACTIVATE:
-            if (LOWORD(wParam) != WA_INACTIVE && loader_) ScanFolder(false);
+            if (LOWORD(wParam) != WA_INACTIVE && loader_) ScanFolder();
             return 0;
         case WM_SETTINGCHANGE:
             if (lParam && wcscmp(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0) {
@@ -819,14 +1151,14 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             const int hot = HitTest(lParam);
             if (hot != hot_) {
                 hot_ = hot;
-                InvalidateRect(window_, nullptr, FALSE);
+                StartAnimation();
             }
             return 0;
         }
         case WM_MOUSELEAVE:
             tracking_ = false;
             hot_ = -1;
-            InvalidateRect(window_, nullptr, FALSE);
+            StartAnimation();
             return 0;
         case WM_LBUTTONDOWN:
             pressed_ = HitTest(lParam);
@@ -854,16 +1186,43 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 case VK_RETURN: case VK_SPACE:
                     if (focus_ >= 0) Invoke(static_cast<size_t>(focus_));
                     return 0;
-                case VK_F5: ScanFolder(true); return 0;
+                case VK_F5: ScanFolder(); return 0;
             }
             break;
+        case WM_TIMER:
+            if (wParam == kAnimate) Animate();
+            return 0;
+        case WM_GETOBJECT:
+            if (static_cast<long>(lParam) == UiaRootObjectId) return accessibility_.OnGetObject(wParam, lParam);
+            break;
+        case WM_DROPFILES:
+            OnDrop(reinterpret_cast<HDROP>(wParam));
+            return 0;
+        case kInvokeItem:
+            for (size_t i = 0; i < controls_.size(); ++i) {
+                if (static_cast<WPARAM>(controls_[i].action) * 1000 + controls_[i].index == wParam) {
+                    Invoke(i);
+                    break;
+                }
+            }
+            return 0;
+        case kScanDone: {
+            const std::unique_ptr<std::vector<std::wstring>> files(reinterpret_cast<std::vector<std::wstring>*>(lParam));
+            if (wParam == scan_ && *files != files_) {
+                files_ = std::move(*files);
+                Refresh();
+            }
+            return 0;
+        }
         case kThumbnailReady:
             for (Thumbnail& thumb : loader_->Take()) {
                 const std::wstring path = thumb.path;
                 bitmaps_.erase(path);
+                if (!thumb.pixels.empty()) moods_[path] = ReadMood(thumb.pixels, thumb.width, thumb.height);
                 thumbnails_[path] = std::move(thumb);
             }
-            InvalidateRect(window_, nullptr, FALSE);
+            SetMood();
+            StartAnimation();
             return 0;
     }
     return DefWindowProcW(window_, message, wParam, lParam);

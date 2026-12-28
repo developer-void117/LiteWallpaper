@@ -78,7 +78,6 @@ std::wstring Sha256(const std::string& data) {
 }
 
 UpdateResult Failure(std::wstring message) {
-    Log(L"Update: %s", message.c_str());
     UpdateResult r;
     r.message = std::move(message);
     return r;
