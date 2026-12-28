@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "install.h"
 #include "json.h"
 #include "log.h"
 #include "util.h"
@@ -167,6 +168,7 @@ void InstallUpdate(HWND window, const UpdateResult& update) {
 
 bool StartUpdatedApp() {
     std::wstring command = L"\"" + ExePath() + L"\" --wait-for " + std::to_wstring(GetCurrentProcessId());
+    if (!RunningInstalledCopy()) command += L" --portable";  // Do not ask about installing again.
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(ExePath().c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
