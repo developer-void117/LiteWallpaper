@@ -43,7 +43,7 @@ constexpr float kPill = kButton / 2;  // Fully rounded buttons.
 constexpr float kRow = 72;
 constexpr float kNotice = 44;
 constexpr int kMinWidth = 940;
-constexpr int kMinHeight = 640;
+constexpr int kMinHeight = 680;
 
 constexpr wchar_t kIconPictures[] = L"\uE8B9";
 constexpr wchar_t kIconSettings[] = L"\uE713";
@@ -56,6 +56,7 @@ constexpr wchar_t kIconFolder[] = L"\uE838";
 constexpr wchar_t kIconUpdate[] = L"\uE895";
 constexpr wchar_t kIconPower[] = L"\uE7E8";
 constexpr wchar_t kIconBattery[] = L"\uE945";
+constexpr wchar_t kIconKeyboard[] = L"\uE765";
 constexpr wchar_t kIconSpeed[] = L"\uEC4A";
 constexpr wchar_t kIconUsage[] = L"\uE9D9";
 
@@ -486,6 +487,10 @@ void MainWindow::LayOutSettings() {
         {{Action::Startup, Look::Toggle, {}, L"", L"", 0, StartsWithWindows()}});
     row(kIconBattery, L"Pause on battery", L"Stop the video while your PC is unplugged",
         {{Action::Battery, Look::Toggle, {}, L"", L"", 0, app_.Config().pauseOnBattery}});
+    row(kIconKeyboard, L"Pause shortcut",
+        app_.ShortcutTaken() ? L"Another app already uses Ctrl + Alt + P"
+                             : L"Press Ctrl + Alt + P anywhere to pause or resume",
+        {{Action::Shortcut, Look::Toggle, {}, L"", L"", 0, app_.Config().shortcut}});
     const wchar_t* powerNames[] = {L"Original", L"Balanced", L"Lowest"};
     const wchar_t* powerDetails[] = {L"Plays the video as it is. Uses the most power.",
                                      L"Fits the video to your monitor. Looks the same, uses less.",
@@ -1181,6 +1186,7 @@ void MainWindow::Invoke(size_t index) {
         case Action::Card: return app_.Apply(c.text);
         case Action::Startup: return app_.SetStartup(!c.on);
         case Action::Power: return app_.SetPower(static_cast<::Power>(c.index));
+        case Action::Shortcut: return app_.SetShortcut(!c.on);
         case Action::Battery: return app_.SetPauseOnBattery(!c.on);
         case Action::Update: return app_.CheckUpdates();
         case Action::Dismiss: return app_.ClearNotice();

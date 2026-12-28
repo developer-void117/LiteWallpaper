@@ -35,7 +35,7 @@ public:
 private:
     enum class Action {
         ShowWallpapers, ShowSettings, Exit, Pause, Remove, Fit, Target, Choose, OpenFolder, ChangeFolder, Card,
-        Startup, Power, Battery, Update, Dismiss,
+        Startup, Power, Battery, Shortcut, Update, Dismiss,
     };
     enum class Look { Nav, Button, Primary, Glass, Segment, Toggle, Card };
     enum class Page { Wallpapers, Settings };

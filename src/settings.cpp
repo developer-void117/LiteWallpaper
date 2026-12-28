@@ -57,6 +57,7 @@ Settings Settings::Load() {
     }
     s.pauseOnBattery = json->Flag(L"pauseOnBattery", true);
     s.pauseWhenCovered = json->Flag(L"pauseWhenCovered", true);
+    s.shortcut = json->Flag(L"shortcut", true);
     s.trayHintShown = json->Flag(L"trayHintShown", false);
     s.folder = json->Text(L"folder");
     // Versions before 0.2.2 picked a folder by themselves. Forget it if it was never used.
@@ -78,6 +79,7 @@ bool Settings::Save() const {
     out += std::wstring(L",\n  \"power\": ") + JsonQuote(kPowerNames[static_cast<int>(power)]);
     out += std::wstring(L",\n  \"pauseOnBattery\": ") + flag(pauseOnBattery);
     out += std::wstring(L",\n  \"pauseWhenCovered\": ") + flag(pauseWhenCovered);
+    out += std::wstring(L",\n  \"shortcut\": ") + flag(shortcut);
     out += std::wstring(L",\n  \"trayHintShown\": ") + flag(trayHintShown);
     out += L",\n  \"folder\": " + JsonQuote(folder) + L"\n}\n";
 

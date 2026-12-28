@@ -50,6 +50,8 @@ public:
     void TogglePause();
     void SetPower(Power power);
     void SetPauseOnBattery(bool enabled);
+    void SetShortcut(bool enabled);
+    bool ShortcutTaken() const { return settings_.shortcut && !shortcutOn_; }  // By another app.
     void SetStartup(bool enabled);
     void ChooseVideo();
     void ChooseFolder();
@@ -98,6 +100,7 @@ private:
     void SetGlobalHooks(bool enabled);
     void WatchThreads(const std::vector<HWND>& windows);
 
+    void RegisterShortcut();
     void AddTrayIcon();
     void UpdateTray();
     void Balloon(const std::wstring& text);
@@ -147,6 +150,7 @@ private:
 
     HICON trayIcon_ = nullptr;
     std::wstring trayTip_;
+    bool shortcutOn_ = false;
     bool updateBusy_ = false;
     bool exiting_ = false;
 };

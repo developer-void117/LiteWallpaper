@@ -13,6 +13,7 @@ struct Settings {
     Power power = Power::Balanced;
     bool pauseOnBattery = true;
     bool pauseWhenCovered = true;  // Only changeable in the file.
+    bool shortcut = true;          // Ctrl + Alt + P pauses and resumes.
     bool trayHintShown = false;
     std::wstring folder;           // Empty until the user selects one.
 

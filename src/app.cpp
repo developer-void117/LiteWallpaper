@@ -16,6 +16,7 @@ namespace {
 
 constexpr wchar_t kSurfaceClass[] = APP_ID L".Surface";
 constexpr UINT kTrayId = 1;
+constexpr int kPauseHotKey = 1;
 
 constexpr UINT_PTR kSyncTimer = 1;
 constexpr UINT_PTR kCoverageTimer = 2;
@@ -103,6 +104,7 @@ bool App::Start(HINSTANCE instance, bool background) {
         trayIcon_ = LoadIconW(nullptr, IDI_APPLICATION);
     }
     AddTrayIcon();
+    RegisterShortcut();
     Sync();
     if (!background) ShowWindow();
     return true;
@@ -631,6 +633,22 @@ void App::SetPauseOnBattery(bool enabled) {
     UpdatePlayback();
 }
 
+// Windows watches for the keys, so this costs nothing while they are not pressed.
+void App::RegisterShortcut() {
+    if (shortcutOn_) UnregisterHotKey(controller_, kPauseHotKey);
+    shortcutOn_ = settings_.shortcut &&
+                  RegisterHotKey(controller_, kPauseHotKey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P');
+    if (ShortcutTaken()) Log(L"Ctrl + Alt + P is not available: %lu", GetLastError());
+}
+
+void App::SetShortcut(bool enabled) {
+    settings_.shortcut = lastGood_.shortcut = enabled;
+    settings_.Save();
+    RegisterShortcut();
+    if (ShortcutTaken()) Report(L"Another app already uses Ctrl + Alt + P. Close it, then turn this off and on again.");
+    Changed();
+}
+
 void App::SetStartup(bool enabled) {
     if (!SetStartWithWindows(enabled)) Report(L"Windows did not allow the startup setting to be changed.");
     Changed();
@@ -809,7 +827,7 @@ void App::TrayMenu() {
     for (UINT i = 0; i < 3; ++i) AppendMenuW(fit, check(static_cast<UINT>(settings_.fit) == i), kCmdFit + i, fits[i]);
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(fit), L"Fit mode");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | (active ? 0 : MF_GRAYED), kCmdPause, userPaused_ ? L"Resume" : L"Pause");
+    AppendMenuW(menu, MF_STRING | (active ? 0 : MF_GRAYED), kCmdPause, ((userPaused_ ? L"Resume" : L"Pause") + std::wstring(shortcutOn_ ? L"\tCtrl+Alt+P" : L"")).c_str());
     AppendMenuW(menu, MF_STRING | (active ? 0 : MF_GRAYED), kCmdRemove, L"Remove live wallpaper");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, check(StartsWithWindows()), kCmdStartup, L"Start with Windows");
@@ -877,6 +895,9 @@ LRESULT App::OnMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) 
                 }
             }
             return 0;
+        case WM_HOTKEY:
+            if (wParam == kPauseHotKey && HasWallpaper()) TogglePause();
+            return 0;
         case WM_APP_PLAYER:
             OnPlayerEvent(wParam);
             return 0;
@@ -926,6 +947,7 @@ LRESULT App::OnMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) 
             exiting_ = true;
             if (window_) DestroyWindow(window_->Handle());
             DestroyAll();
+            if (shortcutOn_) UnregisterHotKey(window, kPauseHotKey);
             if (displayNotify_) UnregisterPowerSettingNotification(displayNotify_);
             if (powerNotify_) UnregisterPowerSettingNotification(powerNotify_);
             WTSUnRegisterSessionNotification(window);
