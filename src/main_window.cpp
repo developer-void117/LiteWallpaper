@@ -2,7 +2,6 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
-#include <shlobj.h>
 #include <wincodec.h>
 #include <windowsx.h>
 
@@ -15,7 +14,7 @@
 
 namespace {
 
-constexpr wchar_t kClass[] = L"LiteWallpaper.Window";
+constexpr wchar_t kClass[] = APP_ID L".Window";
 constexpr UINT kThumbnailReady = WM_APP + 20;
 constexpr size_t kMaxFiles = 500;
 
@@ -44,7 +43,7 @@ constexpr wchar_t kIconFolder[] = L"\uE838";
 constexpr wchar_t kIconUpdate[] = L"\uE895";
 constexpr wchar_t kIconPower[] = L"\uE7E8";
 constexpr wchar_t kIconBattery[] = L"\uE945";
-constexpr wchar_t kIconVideo[] = L"\uE714";
+constexpr wchar_t kIconApply[] = L"\uE73E";
 
 D2D1_COLOR_F Rgb(UINT32 rgb) { return D2D1::ColorF(rgb); }
 
@@ -110,11 +109,6 @@ bool MainWindow::Create() {
         return false;
     }
 
-    // The only folder this app creates outside its own data.
-    if (SamePath(app_.Config().folder, DefaultFolder())) {
-        SHCreateDirectoryExW(nullptr, app_.Config().folder.c_str(), nullptr);
-    }
-
     // Centred on the monitor the pointer is on, at that monitor's scale.
     POINT cursor{};
     GetCursorPos(&cursor);
@@ -172,14 +166,15 @@ void MainWindow::ApplyTheme() {
 void MainWindow::ScanFolder(bool force) {
     const std::wstring& folder = app_.Config().folder;
     WIN32_FILE_ATTRIBUTE_DATA info{};
-    GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &info);
+    if (!folder.empty()) GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &info);
     if (!force && CompareFileTime(&info.ftLastWriteTime, &folderTime_) == 0) return;
     folderTime_ = info.ftLastWriteTime;
 
     files_.clear();
     WIN32_FIND_DATAW found{};
     const std::wstring base = folder.ends_with(L'\\') ? folder : folder + L"\\";
-    HANDLE search = FindFirstFileExW((base + L"*").c_str(), FindExInfoBasic, &found, FindExSearchNameMatch, nullptr,
+    HANDLE search = folder.empty() ? INVALID_HANDLE_VALUE
+                                   : FindFirstFileExW((base + L"*").c_str(), FindExInfoBasic, &found, FindExSearchNameMatch, nullptr,
                                      FIND_FIRST_EX_LARGE_FETCH);
     if (search != INVALID_HANDLE_VALUE) {
         do {
@@ -329,8 +324,10 @@ void MainWindow::LayOutWallpapers() {
     }
 
     const float bar = hero_.bottom + 18;
-    AddRight(right, bar, {{Action::OpenFolder, Look::Button, {}, L"Open folder", kIconFolder},
-                          {Action::Choose, Look::Primary, {}, L"Choose video", kIconAdd}});
+    const bool noFolder = app_.Config().folder.empty();
+    AddRight(right, bar, {{noFolder ? Action::ChangeFolder : Action::OpenFolder, Look::Button, {},
+                           noFolder ? L"Select folder" : L"Open folder", kIconFolder},
+                          {Action::Choose, Look::Primary, {}, L"Select wallpaper", kIconAdd}});
     grid_ = {kSidebar, bar + kButton + 10, size.width, size.height};
     if (!app_.Problem().empty()) grid_.bottom -= kNotice + 16;
 
@@ -382,8 +379,14 @@ void MainWindow::LayOutSettings() {
         {{Action::Startup, Look::Toggle, {}, L"", L"", 0, StartsWithWindows()}});
     row(kIconBattery, L"Pause on battery", L"Stop the video while your PC is unplugged",
         {{Action::Battery, Look::Toggle, {}, L"", L"", 0, app_.Config().pauseOnBattery}});
-    row(kIconFolder, L"Wallpaper folder", app_.Config().folder,
-        {{Action::OpenFolder, Look::Button, {}, L"Open"}, {Action::ChangeFolder, Look::Button, {}, L"Change\u2026"}});
+    if (app_.Config().folder.empty()) {
+        row(kIconFolder, L"Wallpaper folder", L"No folder selected",
+            {{Action::ChangeFolder, Look::Button, {}, L"Select folder"}});
+    } else {
+        row(kIconFolder, L"Wallpaper folder", app_.Config().folder,
+            {{Action::OpenFolder, Look::Button, {}, L"Open"},
+             {Action::ChangeFolder, Look::Button, {}, L"Change\u2026"}});
+    }
     Control update{Action::Update, Look::Primary, {}, app_.UpdateBusy() ? L"Working\u2026" : L"Check for updates"};
     update.enabled = !app_.UpdateBusy();
     row(kIconUpdate, L"Updates", L"You have version " APP_VERSION L". The app only goes online when you click this.",
@@ -499,13 +502,13 @@ void MainWindow::DrawCard(const Control& c, bool hot) {
         Picture(bitmap, picture, 7);
     } else {
         Fill(picture, 7, theme_.window);
-        Text(kIconVideo, bigIcon_.Get(), picture, theme_.muted, DWRITE_TEXT_ALIGNMENT_CENTER);
+        Text(kIconPictures, bigIcon_.Get(), picture, theme_.muted, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     if (hot && !c.on) {
         const D2D1_POINT_2F mid{(picture.left + picture.right) / 2, (picture.top + picture.bottom) / 2};
         brush_->SetColor(D2D1::ColorF(0x07080C, 0.65f));
         target_->FillEllipse({mid, 24, 24}, brush_.Get());
-        Text(kIconPlay, icon_.Get(), {mid.x - 22, mid.y - 24, mid.x + 26, mid.y + 24}, Rgb(0xFFFFFF),
+        Text(kIconApply, icon_.Get(), {mid.x - 24, mid.y - 24, mid.x + 24, mid.y + 24}, Rgb(0xFFFFFF),
              DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
@@ -602,9 +605,9 @@ void MainWindow::PaintHero() {
              Rgb(0xFFFFFF));
         Text(app_.Status(), body_.Get(), {left, hero_.top + 98, textRight, hero_.top + 122}, Rgb(0xD5D8E3));
     } else {
-        Text(L"No live wallpaper set", title_.Get(), {left, hero_.top + 72, textRight, hero_.top + 108},
+        Text(L"Select live wallpaper", title_.Get(), {left, hero_.top + 72, textRight, hero_.top + 108},
              Rgb(0xFFFFFF));
-        Text(L"Your Windows wallpaper is showing. Pick a video below to replace it.", body_.Get(),
+        Text(L"Your Windows wallpaper is showing until you select one.", body_.Get(),
              {left, hero_.top + 110, textRight, hero_.top + 134}, Rgb(0xD5D8E3));
     }
 }
@@ -616,11 +619,11 @@ void MainWindow::PaintWallpapers() {
     float limit = right;
     for (const Control& c : controls_) {
         count += c.look == Look::Card;
-        if (c.action == Action::OpenFolder) limit = c.rect.left - 16;
+        if (c.action == Action::OpenFolder || c.action == Action::ChangeFolder) limit = c.rect.left - 16;
     }
     const float bar = hero_.bottom + 18;
     Text(L"My wallpapers", heading_.Get(), {left, bar, limit, bar + 18}, theme_.text);
-    Text(count == 1 ? L"1 video" : std::to_wstring(count) + L" videos", small_.Get(),
+    Text(count == 1 ? L"1 wallpaper" : std::to_wstring(count) + L" wallpapers", small_.Get(),
          {left, bar + 19, limit, bar + 36}, theme_.muted);
 
     // Cards scroll, so they are clipped to their area.
@@ -632,10 +635,12 @@ void MainWindow::PaintWallpapers() {
     const float view = grid_.bottom - grid_.top;
     if (count == 0) {
         const float mid = (grid_.top + grid_.bottom) / 2;
-        Text(kIconVideo, bigIcon_.Get(), {left, mid - 66, right, mid - 30}, theme_.muted, DWRITE_TEXT_ALIGNMENT_CENTER);
-        Text(L"No videos here yet", heading_.Get(), {left, mid - 24, right, mid}, theme_.text,
+        Text(kIconPictures, bigIcon_.Get(), {left, mid - 66, right, mid - 30}, theme_.muted, DWRITE_TEXT_ALIGNMENT_CENTER);
+        Text(L"No wallpapers here yet", heading_.Get(), {left, mid - 24, right, mid}, theme_.text,
              DWRITE_TEXT_ALIGNMENT_CENTER);
-        Text(L"Choose a video, or open the folder and put MP4 files in it.", body_.Get(), {left, mid + 2, right, mid + 26},
+        Text(app_.Config().folder.empty() ? L"Select a wallpaper, or select a folder that has your MP4 files."
+                                          : L"Select a wallpaper, or put MP4 files in your folder.",
+             body_.Get(), {left, mid + 2, right, mid + 26},
              theme_.muted, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     if (contentHeight_ > view) {

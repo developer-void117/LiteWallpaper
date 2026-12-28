@@ -8,8 +8,8 @@ Open the file and choose **Install**. That adds a Desktop and Start menu shortcu
 
 ## Use
 
-- **Set a wallpaper:** click a video in the window, or **Choose video** for a file anywhere on your PC. Your desktop is not touched until you do.
-- **Your videos:** put H.264 MP4 files in `Videos\LiteWallpaper`, or pick another folder in **Settings**. Files are only read, never changed.
+- **Set a wallpaper:** click a video in the window, or **Select wallpaper** for a video file anywhere on your PC. Your desktop is not touched until you do.
+- **Your videos:** choose **Select folder** to list all the H.264 MP4 files in a folder. None is selected by default. Files are only read, never changed.
 - **Go back to your normal wallpaper:** click **Remove**.
 - **Close:** closing the window keeps the wallpaper playing. **Exit app**, or **Exit** in the tray menu, stops everything.
 - **Update:** **Settings > Check for updates**. The app never goes online unless you click it.

@@ -11,7 +11,7 @@ struct Settings {
     bool pauseOnBattery = true;
     bool pauseWhenCovered = true;  // Only changeable in the file.
     bool trayHintShown = false;
-    std::wstring folder;
+    std::wstring folder;           // Empty until the user selects one.
 
     static Settings Load();
     bool Save() const;
@@ -19,9 +19,6 @@ struct Settings {
     // The video a monitor should show, or empty for none.
     std::wstring VideoFor(const std::wstring& monitorId) const;
 };
-
-// Videos\LiteWallpaper.
-std::wstring DefaultFolder();
 
 // The "start with Windows" entry under HKCU\...\Run.
 bool StartsWithWindows();

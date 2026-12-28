@@ -11,17 +11,27 @@
 
 namespace {
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr wchar_t kRunValue[] = L"LiteWallpaper";
+constexpr wchar_t kRunValue[] = APP_ID;
 constexpr const wchar_t* kFitNames[] = {L"fill", L"fit", L"stretch"};
 
 std::filesystem::path SettingsPath() { return DataDir() / L"settings.json"; }
 
 std::wstring RunCommand() { return L"\"" + ExePath() + L"\" --background"; }
+
+bool IsUnusedOldDefault(const std::wstring& folder) {
+    PWSTR videos = nullptr;
+    std::wstring old;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &videos))) {
+        old = std::wstring(videos) + L"\\LiteWallpaper";
+    }
+    CoTaskMemFree(videos);
+    std::error_code ec;
+    return SamePath(folder, old) && (!std::filesystem::exists(folder, ec) || std::filesystem::is_empty(folder, ec));
+}
 }  // namespace
 
 Settings Settings::Load() {
     Settings s;
-    s.folder = DefaultFolder();
     std::ifstream file(SettingsPath(), std::ios::binary);
     if (!file) return s;
     const std::string text{std::istreambuf_iterator<char>(file), {}};
@@ -43,15 +53,16 @@ Settings Settings::Load() {
     s.pauseOnBattery = json->Flag(L"pauseOnBattery", true);
     s.pauseWhenCovered = json->Flag(L"pauseWhenCovered", true);
     s.trayHintShown = json->Flag(L"trayHintShown", false);
-    const std::wstring folder = json->Text(L"folder");
-    if (!folder.empty()) s.folder = folder;
+    s.folder = json->Text(L"folder");
+    // Versions before 0.2.2 picked a folder by themselves. Forget it if it was never used.
+    if (!json->Find(L"version") && IsUnusedOldDefault(s.folder)) s.folder.clear();
     return s;
 }
 
 bool Settings::Save() const {
     if (DataDir().empty()) return false;
     const auto flag = [](bool b) { return b ? L"true" : L"false"; };
-    std::wstring out = L"{\n  \"video\": " + JsonQuote(video) + L",\n  \"monitors\": {";
+    std::wstring out = L"{\n  \"version\": 2,\n  \"video\": " + JsonQuote(video) + L",\n  \"monitors\": {";
     const wchar_t* separator = L"\n";
     for (const auto& [id, path] : perMonitor) {
         out += separator + (L"    " + JsonQuote(id)) + L": " + JsonQuote(path);
@@ -88,16 +99,6 @@ std::wstring Settings::VideoFor(const std::wstring& monitorId) const {
     return it != perMonitor.end() ? it->second : video;
 }
 
-std::wstring DefaultFolder() {
-    std::wstring result;
-    PWSTR videos = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &videos))) {
-        result = std::wstring(videos) + L"\\LiteWallpaper";
-    }
-    CoTaskMemFree(videos);
-    return result;
-}
-
 bool StartsWithWindows() {
     return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) ==
            ERROR_SUCCESS;
@@ -124,5 +125,9 @@ void RefreshStartEntry() {
         ERROR_SUCCESS) {
         return;
     }
-    if (!SamePath(current, RunCommand())) SetStartWithWindows(true);
+    // Only if that file is gone: another copy must not take over the installed one's entry.
+    const std::wstring command = current;
+    const size_t end = command.find(L'"', 1);
+    const std::wstring exe = command.starts_with(L'"') && end != std::wstring::npos ? command.substr(1, end - 1) : command;
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) SetStartWithWindows(true);
 }

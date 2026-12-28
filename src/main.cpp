@@ -116,7 +116,7 @@ int Main(HINSTANCE instance) {
         }
     }
 
-    UniqueHandle mutex(CreateMutexW(nullptr, TRUE, L"Local\\LiteWallpaper.Instance"));
+    UniqueHandle mutex(CreateMutexW(nullptr, TRUE, L"Local\\" APP_ID L".Instance"));
     if (!mutex) return 1;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         if (HWND running = FindWindowW(kControllerClass, nullptr)) {

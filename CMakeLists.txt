@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LiteWallpaper VERSION 0.2.1 LANGUAGES CXX RC)
+project(LiteWallpaper VERSION 0.2.2 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,6 +9,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(UPDATE_REPO "developer-void117/LiteWallpaper" CACHE STRING "GitHub repository checked for updates")
 set(UPDATE_ASSET "LiteWallpaper.exe" CACHE STRING "Release file downloaded by the updater")
+
+set(APP_ID "LiteWallpaper" CACHE STRING "Name for the data folder, startup entry and single-instance check; change it to test beside an installed copy")
 
 add_executable(LiteWallpaper WIN32
   src/main.cpp
@@ -31,6 +33,7 @@ target_compile_definitions(LiteWallpaper PRIVATE
   UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   WINVER=0x0A00 _WIN32_WINNT=0x0A00
   $<$<COMPILE_LANGUAGE:CXX>:APP_VERSION=L"${PROJECT_VERSION}">
+  $<$<COMPILE_LANGUAGE:CXX>:APP_ID=L"${APP_ID}">
   $<$<COMPILE_LANGUAGE:CXX>:UPDATE_REPO=L"${UPDATE_REPO}">
   $<$<COMPILE_LANGUAGE:CXX>:UPDATE_ASSET=L"${UPDATE_ASSET}">
   $<$<COMPILE_LANGUAGE:RC>:APP_VERSION_COMMAS=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH}>)

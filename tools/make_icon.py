@@ -20,41 +20,49 @@ def box(x, y, half, radius):
     return math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - radius
 
 
-def triangle(x, y, cx, cy, size, radius):
-    """Signed distance to a play triangle with rounded corners."""
-    s = size - radius * 1.6
-    p = [(cx - s * .5, cy - s * .87), (cx + s, cy), (cx - s * .5, cy + s * .87)]
-    best, inside = 9.0, True
-    for i in range(3):
-        (ax, ay), (bx, by) = p[i], p[(i + 1) % 3]
-        ex, ey, wx, wy = bx - ax, by - ay, x - ax, y - ay
-        t = max(0, min(1, (wx * ex + wy * ey) / (ex * ex + ey * ey)))
-        best = min(best, math.hypot(wx - ex * t, wy - ey * t))
-        inside &= ex * wy - ey * wx >= 0
-    return (-best if inside else best) - radius
+def panel(x, y, cx, cy, w, h, radius):
+    """Signed distance to a rounded rectangle; w and h are half sizes."""
+    dx, dy = abs(x - cx) - w + radius, abs(y - cy) - h + radius
+    return math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - radius
+
+
+def scene(u, v):
+    """The wallpaper on the screen: a low sun over drifting hills. u, v run 0 to 1."""
+    c = mix((74, 70, 214), (255, 122, 150), v * 1.45)
+    c = mix(c, (255, 196, 120), (v - .45) * 1.5)
+    sun = math.hypot((u - .64) * 1.5, v - .42)
+    c = mix(c, (255, 226, 170), .6 * math.exp(-max(sun - .16, 0) * 9))
+    if sun < .17:
+        c = (255, 246, 220)
+    for level, height, rate, phase, color in ((.62, .09, 6.2, .3, (150, 66, 196)), (.75, .08, 7.4, 2.6, (92, 44, 168)),
+                                              (.90, .06, 5.4, 4.9, (48, 28, 116))):
+        if v > level + height * math.sin(u * rate + phase):
+            c = color
+    return c
 
 
 def pixel(x, y, small):
     if box(x, y, .48, .22) > 0:
         return None
-    # Night sky: deep blue at the top, through violet, to a warm glow low down.
-    c = mix((44, 52, 168), (134, 66, 226), y * 1.7 + (x - .5) * .3)
-    c = mix(c, (255, 118, 156), (y - .42) * 1.7 - (x - .5) * .25)
-    if not small:
-        c = mix(c, (120, 200, 255), .55 * math.exp(-((x - .2) ** 2 + (y - .1) ** 2) * 9))
-        waves = ((.66, .050, 5.6, .4, (96, 44, 190), .80), (.76, .045, 6.6, 2.4, (54, 30, 142), .88),
-                 (.87, .035, 5.2, 4.4, (24, 18, 84), .95))
-        for level, height, rate, phase, color, opacity in waves:
-            if y > level + height * math.sin(x * rate + phase):
-                c = mix(c, color, opacity)
-        shadow = triangle(x, y - .025, .475, .47, .27, .05)
-        c = mix(c, (20, 10, 60), .45 * max(0, 1 - max(shadow, 0) / .06))
-        if triangle(x, y, .475, .47, .27, .05) <= 0:
-            c = mix((255, 255, 255), (226, 222, 255), (y - .25) * 2)
+    c = mix((46, 50, 92), (18, 18, 40), y * 1.1)
+    if small:  # The screen fills more of the icon, without a stand detail that would blur.
+        cy, w, h, frame, radius = .45, .37, .27, .055, .07
+        foot = panel(x, y, .5, .82, .17, .035, .03)
+    else:
+        cy, w, h, frame, radius = .44, .355, .255, .028, .055
+        foot = panel(x, y, .5, .805, .15, .02, .02)
+        glow = panel(x, y, .5, cy, w, h, radius)
+        c = mix(c, (190, 110, 255), .55 * math.exp(-max(glow, 0) * 13))
+        if abs(x - .5) < .05 and cy + h <= y <= .80:
+            c = (176, 180, 214)
         rim = box(x, y, .48, .22)
-        c = mix(c, (255, 255, 255), .22 * max(0, 1 + rim / .014) * (1 - y))
-    elif triangle(x, y, .46, .5, .36, .05) <= 0:
-        c = (255, 255, 255)
+        c = mix(c, (255, 255, 255), .2 * max(0, 1 + rim / .014) * (1 - y))
+    if foot <= 0:
+        c = (228, 230, 248)
+    if panel(x, y, .5, cy, w, h, radius) <= 0:
+        c = (240, 241, 252)
+    if panel(x, y, .5, cy, w - frame, h - frame, max(radius - frame, .02)) <= 0:
+        c = scene((x - .5 + w - frame) / (2 * (w - frame)), (y - cy + h - frame) / (2 * (h - frame)))
     return c
 
 

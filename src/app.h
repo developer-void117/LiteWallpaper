@@ -14,7 +14,7 @@
 
 class MainWindow;
 
-inline constexpr wchar_t kControllerClass[] = L"LiteWallpaper.Controller";
+inline constexpr wchar_t kControllerClass[] = APP_ID L".Controller";
 
 // Owns the wallpaper windows, decides when video plays, and runs the tray icon.
 // Everything here runs on the UI thread.

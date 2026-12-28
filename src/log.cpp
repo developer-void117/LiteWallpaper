@@ -17,7 +17,7 @@ const std::filesystem::path& DataDir() {
         std::filesystem::path result;
         PWSTR base = nullptr;
         if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &base))) {
-            result = std::filesystem::path(base) / L"LiteWallpaper";
+            result = std::filesystem::path(base) / APP_ID;
             std::error_code ec;
             std::filesystem::create_directories(result, ec);
             if (ec) result.clear();

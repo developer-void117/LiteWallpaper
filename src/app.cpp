@@ -43,7 +43,7 @@ std::wstring Pick(HWND owner, bool folder, const std::wstring& start) {
     DWORD options = 0;
     dialog->GetOptions(&options);
     dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | (folder ? FOS_PICKFOLDERS : 0));
-    dialog->SetTitle(folder ? L"Choose your wallpaper folder" : L"Choose a video");
+    dialog->SetTitle(folder ? L"Choose your wallpaper folder" : L"Select live wallpaper");
     if (!folder) {
         const COMDLG_FILTERSPEC filter[] = {{L"Videos (*.mp4; *.m4v)", L"*.mp4;*.m4v"}};
         dialog->SetFileTypes(1, filter);
@@ -690,7 +690,7 @@ void App::TrayMenu() {
     const bool active = HasWallpaper();
     HMENU menu = CreatePopupMenu(), fit = CreatePopupMenu(), show = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, kCmdWindow, L"My wallpapers");
-    AppendMenuW(menu, MF_STRING, kCmdChoose, L"Choose video\u2026");
+    AppendMenuW(menu, MF_STRING, kCmdChoose, L"Select wallpaper\u2026");
     AppendMenuW(show, check(target_.empty()), kCmdTarget, L"All monitors");
     for (size_t i = 0; i < monitors_.size(); ++i) {
         AppendMenuW(show, check(target_ == monitors_[i].id), kCmdTarget + 1 + i, monitors_[i].name.c_str());
