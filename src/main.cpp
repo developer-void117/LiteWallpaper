@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <cwchar>
@@ -100,6 +101,8 @@ int Main(HINSTANCE instance) {
         UniqueHandle old(OpenProcess(SYNCHRONIZE, FALSE, wcstoul(args[i + 1].c_str(), nullptr, 10)));
         if (old) WaitForSingleObject(old.get(), 10000);
         DeleteOldVersion();
+        // Explorer remembers the old file's icon for the shortcuts and taskbar until told.
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     }
 
     if (!RunningInstalledCopy() && !has(L"--portable") && !has(L"--background")) {
