@@ -176,6 +176,8 @@ void DeleteOldInstall() {
     }
     std::error_code ec;
     if (!RunningInstalledCopy() || !fs::exists(InstallDir(OLD_APP_ID), ec)) return;
+    // Started from the old copy, so that may be the current folder, which Windows will not remove.
+    SetCurrentDirectoryW(InstallDir().c_str());
     for (const wchar_t* end : {L"", L".old", L".new"}) fs::remove(OldExe().wstring() + end, ec);
     fs::remove(InstallDir(OLD_APP_ID), ec);
 }

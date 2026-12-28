@@ -1,4 +1,4 @@
-// Draws res/app.ico: a ribbon of light that forms an L and rolls into a wave.
+// Draws res/app.ico: a white sun cut by waves, on soft gradients.
 // Original artwork, no packages needed.
 //
 // Usage: node tools/make_icon.mjs [preview.png]
@@ -16,73 +16,49 @@ function tile(x, y) {
   return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - radius;
 }
 
-function curve([a, b, c, d], steps = 28) {
-  return Array.from({ length: steps }, (_, i) => {
-    const t = (i + 1) / steps, u = 1 - t;
-    return [0, 1].map((k) => u ** 3 * a[k] + 3 * u * u * t * b[k] + 3 * u * t * t * c[k] + t ** 3 * d[k]);
-  });
-}
+const ramp = (colors, t) => {
+  const at = clamp(t) * (colors.length - 1), i = Math.min(colors.length - 2, Math.floor(at));
+  return mix(colors[i], colors[i + 1], at - i);
+};
 
-const stem = Array.from({ length: 24 }, (_, i) => [0.315, 0.225 + (0.325 * i) / 23]);
-const line = [...stem, ...curve([[0.315, 0.55], [0.315, 0.735], [0.45, 0.81], [0.57, 0.725]]),
-  ...curve([[0.57, 0.725], [0.645, 0.672], [0.70, 0.625], [0.795, 0.63]])];
-const along = [0];
-for (let i = 1; i < line.length; i++) {
-  along.push(along[i - 1] + Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]));
-}
+// Overlapping discs of soft color, back to front: centre, radius, gradient direction and offset, colors.
+const DISCS = [
+  [[0.5, 0.5], 9, [0.9, 0.45, -0.15], [[176, 92, 214], [232, 190, 250], [84, 206, 255]]],
+  [[1.02, 0.02], 0.60, [0.75, 0.9, -0.55], [[84, 206, 255], [70, 170, 250], [28, 104, 226]]],
+  [[1.16, 0.80], 0.56, [0.5, 1, -0.75], [[255, 138, 246], [238, 168, 255], [84, 206, 255]]],
+  [[0.60, 1.30], 0.62, [1.3, 0.2, -0.35], [[84, 206, 255], [120, 190, 255], [250, 236, 196]]],
+  [[-0.10, 0.96], 0.66, [0.9, 0.9, -0.55], [[255, 176, 206], [255, 138, 246], [96, 160, 255]]],
+  [[-0.16, 0.30], 0.46, [0.3, 1.1, -0.05], [[150, 120, 240], [196, 160, 246], [255, 176, 206]]],
+];
 
-// Nearest point of the ribbon's centre: distance, position along it (0 to 1) and offset.
-function nearest(x, y) {
-  let best = [9];
-  for (let i = 1; i < line.length; i++) {
-    const [ax, ay] = line[i - 1], ux = line[i][0] - ax, uy = line[i][1] - ay, size = ux * ux + uy * uy;
-    const t = clamp(((x - ax) * ux + (y - ay) * uy) / size), dx = x - ax - ux * t, dy = y - ay - uy * t;
-    const d = Math.hypot(dx, dy);
-    if (d < best[0]) best = [d, (along[i - 1] + t * Math.sqrt(size)) / along.at(-1), dx, dy];
+function background(x, y, small) {
+  let c = [0, 0, 0];
+  for (const [[cx, cy], radius, [a, b, offset], colors] of DISCS) {
+    const d = Math.hypot(x - cx, y - cy) - radius;
+    if (d < 0) {
+      c = ramp(colors, x * a + y * b + offset);
+      if (!small) c = mix(c, [255, 255, 255], 0.3 * Math.exp(d * 28));  // A light edge...
+    } else if (!small) {
+      c = mix(c, [60, 30, 150], 0.2 * Math.exp(-d * 22));  // ...and a soft shadow on what is behind.
+    }
   }
-  return best;
+  return small ? mix(c, [70, 40, 190], 0.26) : c;  // Deeper, so the white stands out.
 }
 
-const COLORS = [[0, [84, 236, 255]], [0.38, [88, 126, 255]], [0.62, [186, 84, 255]], [0.82, [255, 88, 160]],
-  [1, [255, 184, 88]]];
-function color(t) {
-  const i = Math.max(1, COLORS.findIndex(([at]) => t <= at));
-  const [from, a] = COLORS[i - 1], [to, b] = COLORS[i];
-  return mix(a, b, (t - from) / (to - from));
-}
-const lineColors = line.map((_, i) => color(along[i] / along.at(-1)));
-
-// The light the ribbon throws on the tile, blended from all of it so there are no seams.
-function glow(x, y) {
-  let total = 0;
-  const sum = [0, 0, 0];
-  line.forEach(([px, py], i) => {
-    const weight = Math.exp(-Math.hypot(x - px, y - py) * 26);
-    total += weight;
-    for (let k = 0; k < 3; k++) sum[k] += lineColors[i][k] * weight;
-  });
-  return sum.map((v) => v / total);
+// Signed distance to the sun, cut by waves. Tiny sizes get a larger sun with a single wave.
+function sun(x, y, small) {
+  const cuts = small ? [[0.60, 0.3]] : [[0.525, 0.3], [0.655, 2.3]];
+  const gap = Math.min(...cuts.map(([rest, phase]) =>
+    Math.abs(y - rest - 0.045 * Math.sin(x * 9 + phase)) - (small ? 0.042 : 0.022)));
+  return Math.max(Math.hypot(x - 0.5, y - 0.5) - (small ? 0.335 : 0.285), -gap);
 }
 
 function pixel(x, y, size) {
-  const edge = tile(x, y);
-  if (edge > 0) return null;
-  const small = size <= 24;  // Thicker and plainer, so it is still a letter at 16 pixels.
-  const half = small ? 0.122 : size <= 48 ? 0.108 : 0.098;
-  let c = mix([34, 29, 74], [9, 8, 24], Math.hypot(x - 0.35, y - 0.25) * 1.25);
-  const [d, t, dx, dy] = nearest(x, y);
-  if (d >= half) {
-    if (!small) c = mix(c, glow(x, y), 0.58 * Math.exp(-(d - half) * 13));
-  } else {
-    c = color(t);
-    if (!small) {  // Lit from the upper left, like a glass tube.
-      const facing = (-dx * 0.55 - dy * 0.84) / half;
-      c = mix(c, [255, 255, 255], 0.34 * clamp(facing) ** 1.4);
-      c = mix(c, [26, 8, 70], 0.42 * clamp(-facing) ** 1.6);
-      c = mix(c, [255, 255, 255], 0.55 * Math.exp(-(((facing - 0.66) / 0.12) ** 2)));
-    }
-  }
-  return small ? c : mix(c, [176, 176, 236], 0.4 * clamp(1 + edge / 0.012));
+  if (tile(x, y) > 0) return null;
+  const small = size <= 24;
+  if (sun(x, y, small) < 0) return [255, 255, 255];
+  const c = background(x, y, small);
+  return small ? c : mix(c, [50, 30, 140], 0.36 * Math.exp(-Math.max(sun(x, y - 0.02, small), 0) * 30));
 }
 
 function chunk(tag, data) {
