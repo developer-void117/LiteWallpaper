@@ -52,6 +52,7 @@ public:
     void SetPauseOnBattery(bool enabled);
     void SetShortcut(bool enabled);
     bool ShortcutTaken() const { return settings_.shortcut && !shortcutOn_; }  // By another app.
+    void ChoosePauseApps(HWND owner, POINT at);
     void SetStartup(bool enabled);
     void ChooseVideo();
     void ChooseFolder();
@@ -98,6 +99,8 @@ private:
     bool IsCovered(const std::wstring& monitorId) const { return covered_.contains(monitorId); }
     bool OutOfSight() const;
     void SetGlobalHooks(bool enabled);
+    void TogglePauseApp(const std::wstring& exe);
+    bool WatchesWindows() const { return settings_.pauseWhenCovered || !settings_.pauseApps.empty(); }
     void WatchThreads(const std::vector<HWND>& windows);
 
     void RegisterShortcut();
@@ -144,7 +147,8 @@ private:
     std::vector<HWINEVENTHOOK> globalHooks_;
     std::vector<HWINEVENTHOOK> threadHooks_;
     std::vector<DWORD> watchedThreads_;
-    std::vector<HWND> coverers_;
+    std::vector<HWND> coverers_;      // Windows whose closing or moving matters.
+    std::wstring pausedFor_;          // A chosen app that is open now, or empty.
     HPOWERNOTIFY displayNotify_ = nullptr;
     HPOWERNOTIFY powerNotify_ = nullptr;
 

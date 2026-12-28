@@ -8,6 +8,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <tuple>
 
 #include "log.h"
 #include "util.h"
@@ -17,7 +18,7 @@ namespace fs = std::filesystem;
 struct ThumbnailLoader::Shared {
     std::mutex mutex;
     std::condition_variable wake;
-    std::deque<std::wstring> queue;
+    std::deque<std::pair<std::wstring, bool>> queue;  // Path, and whether it is the large one.
     std::vector<Thumbnail> done;
     bool stop = false;
     HWND window = nullptr;
@@ -26,15 +27,16 @@ struct ThumbnailLoader::Shared {
 
 namespace {
 
-constexpr UINT kWidth = 640;
-constexpr UINT kHeight = 360;
+constexpr SIZE kCard{640, 360};
+constexpr SIZE kPreview{1920, 1080};
+constexpr SIZE Wanted(bool large) { return large ? kPreview : kCard; }
 constexpr ULONGLONG kCacheLimit = 20ull * 1024 * 1024;
 constexpr ULONGLONG kCacheTarget = 15ull * 1024 * 1024;
 
 fs::path CacheDir() { return DataDir().empty() ? fs::path{} : DataDir() / L"thumbnails"; }
 
 // The name depends on path, size and date, so a changed video gets a new thumbnail.
-fs::path CacheFile(const std::wstring& path) {
+fs::path CacheFile(const std::wstring& path, bool large) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
     if (CacheDir().empty() || !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return {};
     unsigned long long hash = 14695981039346656037ull;  // FNV-1a
@@ -48,7 +50,7 @@ fs::path CacheFile(const std::wstring& path) {
     mix(&data.nFileSizeLow, sizeof(DWORD));
     mix(&data.ftLastWriteTime, sizeof(FILETIME));
     wchar_t name[32];
-    swprintf_s(name, L"%016llx.jpg", hash);
+    swprintf_s(name, L"%016llx%s.jpg", hash, large ? L"-large" : L"");
     return CacheDir() / name;
 }
 
@@ -81,8 +83,9 @@ bool CopyPixels(IWICImagingFactory* wic, IWICBitmapSource* source, Thumbnail& ou
         FAILED(converted->GetSize(&out.width, &out.height)) || !out.width || !out.height) {
         return false;
     }
-    if (out.width > kWidth * 5 / 4 || out.height > kHeight * 2) {
-        const double scale = std::max(double(kWidth) / out.width, double(kHeight) / out.height);
+    const UINT width = static_cast<UINT>(Wanted(out.large).cx), height = static_cast<UINT>(Wanted(out.large).cy);
+    if (out.width > width * 5 / 4 || out.height > height * 2) {
+        const double scale = std::max(double(width) / out.width, double(height) / out.height);
         out.width = std::max(1u, static_cast<UINT>(out.width * scale));
         out.height = std::max(1u, static_cast<UINT>(out.height * scale));
         ComPtr<IWICBitmapScaler> scaler;
@@ -132,8 +135,7 @@ bool Extract(IWICImagingFactory* wic, const std::wstring& path, Thumbnail& out) 
     ComPtr<IShellItemImageFactory> item;
     if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item)))) return false;
     HBITMAP handle = nullptr;
-    if (FAILED(item->GetImage({static_cast<LONG>(kWidth), static_cast<LONG>(kHeight)},
-                              SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &handle))) {
+    if (FAILED(item->GetImage(Wanted(out.large), SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &handle))) {
         return false;
     }
     ComPtr<IWICBitmap> bitmap;
@@ -163,10 +165,10 @@ ThumbnailLoader::ThumbnailLoader(HWND window, UINT message) : shared_(std::make_
                     std::unique_lock lock(shared->mutex);
                     shared->wake.wait(lock, [&] { return shared->stop || !shared->queue.empty(); });
                     if (shared->stop) break;
-                    thumb.path = std::move(shared->queue.front());
+                    std::tie(thumb.path, thumb.large) = std::move(shared->queue.front());
                     shared->queue.pop_front();
                 }
-                const fs::path file = CacheFile(thumb.path);
+                const fs::path file = CacheFile(thumb.path, thumb.large);
                 if (!ReadCache(wic.Get(), file, thumb)) {
                     if (Extract(wic.Get(), thumb.path, thumb)) {
                         added |= WriteCache(wic.Get(), file, thumb);
@@ -195,10 +197,12 @@ ThumbnailLoader::~ThumbnailLoader() {
     shared_->wake.notify_all();
 }
 
-void ThumbnailLoader::Load(std::vector<std::wstring> paths) {
+void ThumbnailLoader::Load(const std::wstring& preview, std::vector<std::wstring> paths) {
     {
         std::scoped_lock lock(shared_->mutex);
-        shared_->queue.assign(std::make_move_iterator(paths.begin()), std::make_move_iterator(paths.end()));
+        shared_->queue.clear();
+        if (!preview.empty()) shared_->queue.push_back({preview, true});
+        for (std::wstring& path : paths) shared_->queue.push_back({std::move(path), false});
     }
     shared_->wake.notify_all();
 }

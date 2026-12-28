@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LiteWallpaper VERSION 0.6.0 LANGUAGES CXX RC)
+project(LiteWallpaper VERSION 0.7.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,6 +23,7 @@ add_executable(LiteWallpaper WIN32
   src/main_window.cpp
   src/monitors.cpp
   src/mood.cpp
+  src/open_apps.cpp
   src/optimizer.cpp
   src/player.cpp
   src/settings.cpp
@@ -48,7 +49,7 @@ target_link_options(LiteWallpaper PRIVATE /MANIFEST:NO $<$<CONFIG:Release>:/LTCG
 target_link_libraries(LiteWallpaper PRIVATE 
   user32 gdi32 shell32 ole32 oleaut32 advapi32 comctl32 wtsapi32 dwmapi
   d3d11 dxgi dxguid dcomp d2d1 dwrite windowscodecs
-  mfplat mfreadwrite mfuuid bcrypt winhttp uiautomationcore delayimp)
+  mfplat mfreadwrite mfuuid bcrypt version winhttp uiautomationcore delayimp)
 # Only needed by the window, screen readers or updates, so do not load them for playback.
 target_link_options(LiteWallpaper PRIVATE
-  /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll /DELAYLOAD:winhttp.dll /DELAYLOAD:uiautomationcore.dll)
+  /DELAYLOAD:version.dll /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll /DELAYLOAD:winhttp.dll /DELAYLOAD:uiautomationcore.dll)

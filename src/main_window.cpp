@@ -1,6 +1,7 @@
 #include "main_window.h"
 
 #include <commctrl.h>
+#include <d3d11.h>
 #include <dwmapi.h>
 #include <ole2.h>
 #include <psapi.h>
@@ -16,6 +17,7 @@
 
 #include "app.h"
 #include "log.h"
+#include "open_apps.h"
 #include "resource.h"
 
 namespace {
@@ -39,8 +41,10 @@ constexpr float kCardGap = 16;
 constexpr float kCardMin = 220;
 constexpr UINT_PTR kAnimate = 1;
 constexpr UINT_PTR kUsage = 2;
+constexpr UINT_PTR kRetry = 3;
+constexpr UINT kFrameMs = 16;  // About 60 frames per second while something moves.
 constexpr float kPill = kButton / 2;  // Fully rounded buttons.
-constexpr float kRow = 72;
+constexpr float kRow = 68;
 constexpr float kNotice = 44;
 constexpr int kMinWidth = 940;
 constexpr int kMinHeight = 680;
@@ -56,6 +60,7 @@ constexpr wchar_t kIconFolder[] = L"\uE838";
 constexpr wchar_t kIconUpdate[] = L"\uE895";
 constexpr wchar_t kIconPower[] = L"\uE7E8";
 constexpr wchar_t kIconBattery[] = L"\uE945";
+constexpr wchar_t kIconApps[] = L"\uE71D";
 constexpr wchar_t kIconKeyboard[] = L"\uE765";
 constexpr wchar_t kIconSpeed[] = L"\uEC4A";
 constexpr wchar_t kIconUsage[] = L"\uE9D9";
@@ -136,6 +141,15 @@ bool Contains(const D2D1_RECT_F& r, float x, float y) {
 
 }  // namespace
 
+MainWindow::~MainWindow() {
+    // Without a last commit the compositor would keep the picture and the graphics device.
+    if (visual_) visual_->SetContent(nullptr);
+    surface_.Reset();
+    visual_.Reset();
+    root_.Reset();
+    if (composition_) Ok(composition_->Commit(), L"Final commit for the window");
+}
+
 bool MainWindow::Create() {
     WNDCLASSEXW wc{sizeof(wc)};
     wc.hInstance = app_.Instance();
@@ -186,7 +200,7 @@ bool MainWindow::Create() {
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY), &mi);
     const RECT& work = mi.rcWork;
-    if (!CreateWindowExW(0, kClass, L"LiteWallpaper", WS_OVERLAPPEDWINDOW, work.left, work.top, 100, 100, nullptr,
+    if (!CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, kClass, L"LiteWallpaper", WS_OVERLAPPEDWINDOW, work.left, work.top, 100, 100, nullptr,
                          nullptr, app_.Instance(), this)) {
         Log(L"Creating the main window failed: %lu", GetLastError());
         return false;
@@ -221,8 +235,11 @@ void MainWindow::Refresh() {
 void MainWindow::ReloadFolder() {
     thumbnails_.clear();
     bitmaps_.clear();
+    large_.clear();
+    largeBitmaps_.clear();
     moods_.clear();
     scroll_ = 0;
+    Refresh();
     ScanFolder();
 }
 
@@ -464,6 +481,12 @@ void MainWindow::LayOutWallpapers() {
         Add({Action::Card, Look::Card, {x, y, x + cardWidth, y + cardHeight}, all[i], L"", i, app_.IsActive(all[i])});
         missing |= !thumbnails_.contains(all[i]);
     }
+    // Loaded once per wallpaper. Asked for again as long as nothing has come back.
+    const auto large = large_.find(current);
+    const bool wantLarge = !current.empty() && large == large_.end();
+    missing |= wantLarge;
+    const bool waiting = large != large_.end() && large->second.path.empty();
+    if (wantLarge) large_[current];
     if (missing) {
         // Replaces the previous request, so ask again for anything it had not finished.
         std::vector<std::wstring> queue;
@@ -471,7 +494,7 @@ void MainWindow::LayOutWallpapers() {
             thumbnails_[path].path = path;
             if (thumbnails_[path].pixels.empty() && !bitmaps_.contains(path)) queue.push_back(path);
         }
-        loader_->Load(std::move(queue));
+        loader_->Load(wantLarge || waiting ? current : std::wstring{}, std::move(queue));
     }
 }
 
@@ -493,6 +516,11 @@ void MainWindow::LayOutSettings() {
         app_.ShortcutTaken() ? L"Another app already uses Ctrl + Alt + P"
                              : L"Press Ctrl + Alt + P anywhere to pause or resume",
         {{Action::Shortcut, Look::Toggle, {}, L"", L"", 0, app_.Config().shortcut}});
+    std::wstring apps;
+    for (const std::wstring& exe : app_.Config().pauseApps) apps += (apps.empty() ? L"" : L", ") + AppTitle(exe);
+    row(kIconApps, L"Pause for apps",
+        apps.empty() ? L"Pause while an app you choose is open, even in a small window" : L"Pauses while open: " + apps,
+        {{Action::PauseApps, Look::Button, {}, L"Choose apps"}});
     const wchar_t* powerNames[] = {L"Original", L"Balanced", L"Lowest"};
     const wchar_t* powerDetails[] = {L"Plays the video as it is. Uses the most power.",
                                      L"Fits the video to your monitor. Looks the same, uses less.",
@@ -583,19 +611,59 @@ bool MainWindow::CreateTarget() {
         if (icon) DestroyIcon(icon);
     };
     if (target_) return brushes();
-    RECT r{};
-    GetClientRect(window_, &r);
-    const float dpi = static_cast<float>(GetDpiForWindow(window_));
-    const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(), dpi, dpi);
-    const bool ok = Ok(d2d_->CreateHwndRenderTarget(properties,
-                                           D2D1::HwndRenderTargetProperties(
-                                               window_, D2D1::SizeU(std::max(1L, r.right), std::max(1L, r.bottom))),
-                                           &target_),
-              L"CreateHwndRenderTarget") &&
+    const bool ok = CreateDevices() &&
            Ok(target_->CreateSolidColorBrush(theme_.text, &brush_), L"CreateSolidColorBrush") &&
                     brushes() && light();
     if (ok) logo();
     return ok;
+}
+
+bool MainWindow::CreateDevices() {
+    ComPtr<ID3D11Device> d3d;
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<ID2D1Device> device;
+    HRESULT made = E_FAIL;
+    for (const D3D_DRIVER_TYPE type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}) {
+        made = D3D11CreateDevice(nullptr, type, nullptr,
+                                 D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0,
+                                 D3D11_SDK_VERSION, &d3d, nullptr, nullptr);
+        if (SUCCEEDED(made)) break;
+    }
+    return Ok(made, L"D3D11CreateDevice for the window") && Ok(d3d.As(&dxgi), L"IDXGIDevice") &&
+           Ok(d2d_->CreateDevice(dxgi.Get(), &device), L"ID2D1Device") &&
+           Ok(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &target_), L"CreateDeviceContext") &&
+           Ok(DCompositionCreateDevice2(device.Get(), IID_PPV_ARGS(&composition_)), L"DCompositionCreateDevice2") &&
+           Ok(composition_->CreateTargetForHwnd(window_, TRUE, &root_), L"CreateTargetForHwnd") &&
+           Ok(composition_->CreateVisual(&visual_), L"CreateVisual") && Ok(root_->SetRoot(visual_.Get()), L"SetRoot");
+}
+
+// Makes the surface match the window and starts drawing to it.
+bool MainWindow::BeginFrame(ComPtr<ID2D1DeviceContext>& frame) {
+    RECT client{};
+    GetClientRect(window_, &client);
+    if (IsRectEmpty(&client) || !CreateTarget()) return false;
+    if (!surface_ || surfaceSize_.cx != client.right || surfaceSize_.cy != client.bottom) {
+        surface_.Reset();
+        surfaceSize_ = {client.right, client.bottom};
+        if (!Ok(composition_->CreateSurface(static_cast<UINT>(client.right), static_cast<UINT>(client.bottom),
+                                            DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_IGNORE, &surface_),
+                L"CreateSurface for the window") ||
+            !Ok(visual_->SetContent(surface_.Get()), L"SetContent")) {
+            surface_.Reset();
+            return false;
+        }
+    }
+    POINT at{};
+    if (!Ok(surface_->BeginDraw(nullptr, IID_PPV_ARGS(&frame), &at), L"BeginDraw for the window")) return false;
+    const float dpi = static_cast<float>(GetDpiForWindow(window_));
+    frame->SetDpi(dpi, dpi);
+    origin_ = {at.x * 96 / dpi, at.y * 96 / dpi};
+    return true;
+}
+
+// Draws what follows a little lower than its place.
+void MainWindow::Move(float down) {
+    target_->SetTransform(D2D1::Matrix3x2F::Translation(origin_.x, origin_.y + down));
 }
 
 void MainWindow::Fill(const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color) {
@@ -619,19 +687,30 @@ void MainWindow::Text(const std::wstring& text, IDWriteTextFormat* format, D2D1_
                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
-ID2D1Bitmap* MainWindow::Bitmap(const std::wstring& path) {
-    const auto done = bitmaps_.find(path);
-    if (done != bitmaps_.end()) return done->second.Get();
-    const auto it = thumbnails_.find(path);
-    if (it == thumbnails_.end() || it->second.pixels.empty()) return nullptr;
-    Thumbnail& t = it->second;
+ComPtr<ID2D1Bitmap> MainWindow::Upload(Thumbnail& t) {
     ComPtr<ID2D1Bitmap> bitmap;
     target_->CreateBitmap({t.width, t.height}, t.pixels.data(), t.width * 4,
                           D2D1::BitmapProperties(
                               D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
                           &bitmap);
     std::vector<BYTE>().swap(t.pixels);  // The GPU has it now.
-    return (bitmaps_[path] = bitmap).Get();
+    return bitmap;
+}
+
+ID2D1Bitmap* MainWindow::Bitmap(const std::wstring& path) {
+    const auto done = bitmaps_.find(path);
+    if (done != bitmaps_.end()) return done->second.Get();
+    const auto it = thumbnails_.find(path);
+    if (it == thumbnails_.end() || it->second.pixels.empty()) return nullptr;
+    return (bitmaps_[path] = Upload(it->second)).Get();
+}
+
+// The larger picture if it is there, or the card's until it is.
+ID2D1Bitmap* MainWindow::Preview(const std::wstring& path) {
+    const auto it = large_.find(path);
+    if (it != large_.end() && !it->second.pixels.empty()) largeBitmaps_[path] = Upload(it->second);
+    const auto done = largeBitmaps_.find(path);
+    return done != largeBitmaps_.end() && done->second ? done->second.Get() : Bitmap(path);
 }
 
 // Fills a rounded rectangle with the picture, cropped to its shape. Keeps more of the
@@ -725,10 +804,10 @@ void MainWindow::StartAnimation() {
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
         lastFrame_ = now.QuadPart;
-        animating_ = SetTimer(window_, kAnimate, USER_TIMER_MINIMUM, nullptr) != 0;
-    }
-    if (!motion_) Animate();
-    InvalidateRect(window_, nullptr, FALSE);
+        animating_ = SetTimer(window_, kAnimate, kFrameMs, nullptr) != 0;
+        InvalidateRect(window_, nullptr, FALSE);
+    }  // Otherwise the timer already redraws, so quick mouse movement adds no frames.
+    if (!motion_ || !animating_) Animate();
 }
 
 // Moves everything a little closer to where it should be. Stops the timer once it is there.
@@ -785,7 +864,12 @@ void MainWindow::Animate() {
     }
     approach(fade_, 1, 0.45f);
     approach(enter_, 1, 0.28f);
-    if (fade_ == 1) backdropBefore_.Reset();
+    if (fade_ == 1) {
+        backdropBefore_.Reset();
+        const auto old = [&](const auto& entry) { return entry.first != shown_; };
+        std::erase_if(large_, old);
+        std::erase_if(largeBitmaps_, old);
+    }
     if (!moving && animating_) {
         KillTimer(window_, kAnimate);
         animating_ = false;
@@ -921,8 +1005,8 @@ void MainWindow::PaintHero() {
     const float left = hero_.left + 28, right = hero_.right - 28, middle = (hero_.top + hero_.bottom) / 2, t = Ease(fade_);
     const bool active = !shown_.empty();
     Glow(hero_, 18, 0.45f);
-    ID2D1Bitmap* before = previous_.empty() ? nullptr : Bitmap(previous_);
-    ID2D1Bitmap* bitmap = active ? Bitmap(shown_) : nullptr;
+    ID2D1Bitmap* before = previous_.empty() ? nullptr : Preview(previous_);
+    ID2D1Bitmap* bitmap = active ? Preview(shown_) : nullptr;
     FillAccent(hero_, 18, 1);
     if (!active) PaintOrbs();
     const D2D1_POINT_2F shift{-pan_.x * 9, -pan_.y * 6};
@@ -1035,9 +1119,12 @@ void MainWindow::PaintSettings() {
 void MainWindow::Paint() {
     PAINTSTRUCT ps;
     BeginPaint(window_, &ps);
-    if (CreateTarget()) {
+    ComPtr<ID2D1DeviceContext> frame;
+    bool lost = false;
+    if (BeginFrame(frame)) {
         const D2D1_SIZE_F size = Size();
-        target_->BeginDraw();
+        target_.Swap(frame);  // Everything drawn below goes to this frame.
+        Move(0);
         PaintBackdrop();
         const D2D1_RECT_F logo{20, 20, 50, 50};
         if (logo_) target_->DrawBitmap(logo_.Get(), logo);
@@ -1046,7 +1133,7 @@ void MainWindow::Paint() {
              theme_.muted);
 
         // A new page slides up into place.
-        target_->SetTransform(D2D1::Matrix3x2F::Translation(0, 18 * (1 - Ease(enter_))));
+        Move(18 * (1 - Ease(enter_)));
         if (page_ == Page::Wallpapers) {
             PaintWallpapers();
         } else {
@@ -1056,7 +1143,7 @@ void MainWindow::Paint() {
             const Control& c = controls_[i];
             if (c.look != Look::Card && c.look != Look::Nav && c.action != Action::Dismiss) DrawControl(i);
         }
-        target_->SetTransform(D2D1::Matrix3x2F::Identity());
+        Move(0);
         if (!app_.Notice().empty()) {
             const D2D1_RECT_F bar{kSidebar + kPad, size.height - kNotice - 12, size.width - kPad, size.height - 12};
             Fill(bar, 8, app_.NoticeIsGood() ? theme_.good : theme_.notice);
@@ -1069,20 +1156,34 @@ void MainWindow::Paint() {
         for (size_t i = 0; i < controls_.size(); ++i) {
             if (controls_[i].look == Look::Nav || controls_[i].action == Action::Dismiss) DrawControl(i);
         }
-        if (target_->EndDraw() == D2DERR_RECREATE_TARGET) {
-            thumbnails_.clear();
-            bitmaps_.clear();
-            logo_.Reset();
-            backdrop_.Reset();
-            backdropBefore_.Reset();
-            accent_.Reset();
-            shade_.Reset();
-            shadeUp_.Reset();
-            spotlight_.Reset();
-            brush_.Reset();
-            target_.Reset();
-            Refresh();
-        }
+        target_.Swap(frame);
+        frame.Reset();
+        lost = !Ok(surface_->EndDraw(), L"EndDraw for the window") ||
+               !Ok(composition_->Commit(), L"Commit for the window");
+    } else {
+        lost = target_ != nullptr && !IsIconic(window_);
+    }
+    if (lost) {  // The graphics driver was reset or updated. Make everything again.
+        thumbnails_.clear();
+        bitmaps_.clear();
+        large_.clear();
+        largeBitmaps_.clear();
+        logo_.Reset();
+        backdrop_.Reset();
+        backdropBefore_.Reset();
+        accent_.Reset();
+        shade_.Reset();
+        shadeUp_.Reset();
+        spotlight_.Reset();
+        brush_.Reset();
+        surface_.Reset();
+        visual_.Reset();
+        root_.Reset();
+        composition_.Reset();
+        target_.Reset();
+        if (++failures_ <= 5) SetTimer(window_, kRetry, 500, nullptr);
+    } else {
+        failures_ = 0;
     }
     EndPaint(window_, &ps);
 }
@@ -1190,6 +1291,12 @@ void MainWindow::Invoke(size_t index) {
         case Action::Power: return app_.SetPower(static_cast<::Power>(c.index));
         case Action::Shortcut: return app_.SetShortcut(!c.on);
         case Action::Battery: return app_.SetPauseOnBattery(!c.on);
+        case Action::PauseApps: {
+            const float scale = GetDpiForWindow(window_) / 96.0f;
+            POINT at{std::lround(c.rect.right * scale), std::lround((c.rect.bottom + 4) * scale)};
+            ClientToScreen(window_, &at);
+            return app_.ChoosePauseApps(window_, at);
+        }
         case Action::Update: return app_.CheckUpdates();
         case Action::Dismiss: return app_.ClearNotice();
         case Action::Exit: PostMessageW(FindWindowW(kControllerClass, nullptr), WM_CLOSE, 0, 0); return;
@@ -1233,12 +1340,10 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         case WM_ERASEBKGND:
             return 1;
         case WM_SIZE:
-            if (target_) target_->Resize(D2D1::SizeU(LOWORD(lParam), HIWORD(lParam)));
             if (wParam != SIZE_MINIMIZED) Refresh();
             return 0;
         case WM_DPICHANGED: {
             const RECT& r = *reinterpret_cast<const RECT*>(lParam);
-            if (target_) target_->SetDpi(LOWORD(wParam), LOWORD(wParam));
             SetWindowPos(window_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
             return 0;
@@ -1308,6 +1413,10 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             break;
         case WM_TIMER:
             if (wParam == kAnimate) Animate();
+            if (wParam == kRetry) {
+                KillTimer(window_, kRetry);
+                Refresh();
+            }
             if (wParam == kUsage && !IsIconic(window_)) UpdateUsage();
             return 0;
         case WM_GETOBJECT:
@@ -1335,6 +1444,10 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         case kThumbnailReady:
             for (Thumbnail& thumb : loader_->Take()) {
                 const std::wstring path = thumb.path;
+                if (thumb.large) {
+                    if (path == shown_ && !largeBitmaps_.contains(path)) large_[path] = std::move(thumb);
+                    continue;
+                }
                 bitmaps_.erase(path);
                 if (!thumb.pixels.empty()) moods_[path] = ReadMood(thumb.pixels, thumb.width, thumb.height);
                 thumbnails_[path] = std::move(thumb);

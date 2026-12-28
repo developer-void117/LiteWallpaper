@@ -7,6 +7,7 @@
 
 struct Thumbnail {
     std::wstring path;
+    bool large = false;        // For the preview rather than a card.
     UINT width = 0;
     UINT height = 0;
     std::vector<BYTE> pixels;  // Premultiplied BGRA. Empty if there is no picture.
@@ -20,7 +21,8 @@ public:
     ThumbnailLoader(HWND window, UINT message);
     ~ThumbnailLoader();  // Never waits for a slow file.
 
-    void Load(std::vector<std::wstring> paths);
+    // Replaces what is still waiting. `preview`, if any, is loaded first and at a larger size.
+    void Load(const std::wstring& preview, std::vector<std::wstring> paths);
     std::vector<Thumbnail> Take();
 
 private:

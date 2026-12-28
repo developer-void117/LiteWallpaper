@@ -1,6 +1,7 @@
 #pragma once
 #include <map>
 #include <string>
+#include <vector>
 
 #include "optimizer.h"
 
@@ -14,6 +15,7 @@ struct Settings {
     bool pauseOnBattery = true;
     bool pauseWhenCovered = true;  // Only changeable in the file.
     bool shortcut = true;          // Ctrl + Alt + P pauses and resumes.
+    std::vector<std::wstring> pauseApps;  // Exe names. The video pauses while one has a window open.
     bool trayHintShown = false;
     std::wstring folder;           // Empty until the user selects one.
 

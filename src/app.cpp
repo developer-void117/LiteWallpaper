@@ -10,6 +10,7 @@
 
 #include "log.h"
 #include "main_window.h"
+#include "open_apps.h"
 #include "resource.h"
 
 namespace {
@@ -36,8 +37,11 @@ enum Command : UINT {
 UINT g_taskbarCreated = 0;
 App* g_app = nullptr;
 
+enum class Pickable { Video, Folder, App };
+
 // Lets the user pick a file or folder. Empty if cancelled.
-std::wstring Pick(HWND owner, bool folder, const std::wstring& start) {
+std::wstring Pick(HWND owner, Pickable what, const std::wstring& start) {
+    const bool folder = what == Pickable::Folder;
     ComPtr<IFileOpenDialog> dialog;
     if (!Ok(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)),
             L"FileOpenDialog")) {
@@ -46,8 +50,13 @@ std::wstring Pick(HWND owner, bool folder, const std::wstring& start) {
     DWORD options = 0;
     dialog->GetOptions(&options);
     dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | (folder ? FOS_PICKFOLDERS : 0));
-    dialog->SetTitle(folder ? L"Choose your wallpaper folder" : L"Select live wallpaper");
-    if (!folder) {
+    dialog->SetTitle(folder                   ? L"Choose your wallpaper folder"
+                     : what == Pickable::App ? L"Select an app to pause for"
+                                             : L"Select live wallpaper");
+    if (what == Pickable::App) {
+        const COMDLG_FILTERSPEC filter[] = {{L"Apps (*.exe)", L"*.exe"}};
+        dialog->SetFileTypes(1, filter);
+    } else if (!folder) {
         const COMDLG_FILTERSPEC filter[] = {{L"Videos (*.mp4; *.m4v)", L"*.mp4;*.m4v"}};
         dialog->SetFileTypes(1, filter);
     }
@@ -213,7 +222,7 @@ void App::Sync() {
         Changed();
         return;
     }
-    SetGlobalHooks(settings_.pauseWhenCovered);
+    SetGlobalHooks(WatchesWindows());
     if (freed_) {  // Nobody can see the desktop. CheckCoverage loads the video again when they can.
         CheckCoverage();
         return;
@@ -435,7 +444,8 @@ void App::OnDeviceLost() {
 // ---------------------------------------------------------------- pausing
 
 bool App::GloballyPaused() const {
-    return userPaused_ || locked_ || displayOff_ || asleep_ || (onBattery_ && settings_.pauseOnBattery);
+    return userPaused_ || locked_ || displayOff_ || asleep_ || !pausedFor_.empty() ||
+           (onBattery_ && settings_.pauseOnBattery);
 }
 
 // True when no wallpaper could be seen on any monitor. A pause the user can look at
@@ -480,8 +490,14 @@ void App::CheckCoverage() {
         covered_.insert(monitors_[i].id);
         coverers_.push_back(covering[i]);
     }
+    pausedFor_.clear();
+    if (HasWallpaper()) {
+        const std::vector<HWND> open = FindAppWindows(settings_.pauseApps);
+        if (!open.empty()) pausedFor_ = AppOf(open.front());
+        coverers_.insert(coverers_.end(), open.begin(), open.end());
+    }
     std::vector<HWND> watch = coverers_;
-    if (settings_.pauseWhenCovered && HasWallpaper()) watch.push_back(GetForegroundWindow());
+    if (WatchesWindows() && HasWallpaper()) watch.push_back(GetForegroundWindow());
     WatchThreads(watch);
     UpdatePlayback();
 }
@@ -565,6 +581,7 @@ std::wstring App::Status() const {
     if (userPaused_) return L"Paused";
     if (locked_ || displayOff_ || asleep_) return L"Paused while you are away";
     if (onBattery_ && settings_.pauseOnBattery) return L"Paused to save battery";
+    if (!pausedFor_.empty()) return L"Paused while " + AppTitle(pausedFor_) + L" is open";
     if (OutOfSight()) return L"Paused while a window covers the desktop";
     if (players_.empty()) return L"Loading\u2026";
     if (optimizer_) return L"Optimizing " + std::to_wstring(optimizer_->Percent()) + L"%";
@@ -649,6 +666,51 @@ void App::SetShortcut(bool enabled) {
     Changed();
 }
 
+// A menu of the apps that are open now and the ones already chosen, which have a check mark.
+void App::ChoosePauseApps(HWND owner, POINT at) {
+    std::vector<OpenApp> apps = ListOpenApps();
+    const auto chosen = [&](const std::wstring& exe) {
+        return std::any_of(settings_.pauseApps.begin(), settings_.pauseApps.end(),
+                           [&](const std::wstring& e) { return SamePath(e, exe); });
+    };
+    for (const std::wstring& exe : settings_.pauseApps) {
+        if (std::none_of(apps.begin(), apps.end(), [&](const OpenApp& a) { return SamePath(a.exe, exe); })) {
+            apps.push_back({exe, AppTitle(exe)});
+        }
+    }
+    constexpr UINT kFirst = 1, kBrowse = 5000;
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Pause the wallpaper while these are open");
+    for (size_t i = 0; i < apps.size() && i < 100; ++i) {
+        std::wstring label = apps[i].name;
+        for (size_t p = 0; (p = label.find(L'&', p)) != std::wstring::npos; p += 2) label.insert(p, 1, L'&');
+        AppendMenuW(menu, MF_STRING | (chosen(apps[i].exe) ? MF_CHECKED : 0u), kFirst + i, label.c_str());
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kBrowse, L"Find another app\u2026");
+    const UINT command = static_cast<UINT>(
+        TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTALIGN, at.x, at.y, owner, nullptr));
+    DestroyMenu(menu);
+    if (command == kBrowse) {
+        const std::wstring exe = FileName(Pick(owner, Pickable::App, L""));
+        if (exe.empty()) return;
+        if (!CanPauseFor(exe)) return Report(AppTitle(exe) + L" is always open, so the wallpaper would never play.");
+        if (!chosen(exe)) TogglePauseApp(exe);
+    } else if (command >= kFirst && command - kFirst < apps.size()) {
+        TogglePauseApp(apps[command - kFirst].exe);
+    }
+}
+
+void App::TogglePauseApp(const std::wstring& exe) {
+    if (!std::erase_if(settings_.pauseApps, [&](const std::wstring& e) { return SamePath(e, exe); })) {
+        settings_.pauseApps.push_back(exe);
+    }
+    lastGood_.pauseApps = settings_.pauseApps;
+    settings_.Save();
+    SetGlobalHooks(WatchesWindows() && HasWallpaper());
+    CheckCoverage();
+}
+
 void App::SetStartup(bool enabled) {
     if (!SetStartWithWindows(enabled)) Report(L"Windows did not allow the startup setting to be changed.");
     Changed();
@@ -657,12 +719,12 @@ void App::SetStartup(bool enabled) {
 HWND App::Owner() const { return window_ ? window_->Handle() : nullptr; }
 
 void App::ChooseVideo() {
-    const std::wstring path = Pick(Owner(), false, settings_.folder);
+    const std::wstring path = Pick(Owner(), Pickable::Video, settings_.folder);
     if (!path.empty()) Apply(path);
 }
 
 void App::ChooseFolder() {
-    const std::wstring path = Pick(Owner(), true, settings_.folder);
+    const std::wstring path = Pick(Owner(), Pickable::Folder, settings_.folder);
     if (path.empty()) return;
     settings_.folder = lastGood_.folder = path;
     settings_.Save();

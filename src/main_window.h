@@ -1,5 +1,6 @@
 #pragma once
-#include <d2d1.h>
+#include <d2d1_1.h>
+#include <dcomp.h>
 #include <dwrite.h>
 #include <shellapi.h>
 
@@ -20,6 +21,7 @@ class App;
 class MainWindow final : public AccessibleHost {
 public:
     explicit MainWindow(App& app) : app_(app) {}
+    ~MainWindow();
     bool Create();
     void Activate();
     void Refresh();  // Redraws after a change in App.
@@ -35,7 +37,7 @@ public:
 private:
     enum class Action {
         ShowWallpapers, ShowSettings, Exit, Pause, Remove, Fit, Target, Choose, OpenFolder, ChangeFolder, Card,
-        Startup, Power, Battery, Shortcut, Update, Dismiss,
+        Startup, Power, Battery, Shortcut, PauseApps, Update, Dismiss,
     };
     enum class Look { Nav, Button, Primary, Glass, Segment, Toggle, Card };
     enum class Page { Wallpapers, Settings };
@@ -58,6 +60,9 @@ private:
 
     void ApplyTheme();
     bool CreateTarget();
+    bool CreateDevices();
+    bool BeginFrame(ComPtr<ID2D1DeviceContext>& frame);
+    void Move(float down);
     void ScanFolder();
     void OnDrop(HDROP drop);
     void SetFocusTo(int index);
@@ -75,6 +80,8 @@ private:
     float Chip(float x, float y, const std::wstring& text, const D2D1_COLOR_F* dot = nullptr);
     void UpdateUsage();
     ID2D1Bitmap* Bitmap(const std::wstring& path);
+    ID2D1Bitmap* Preview(const std::wstring& path);
+    ComPtr<ID2D1Bitmap> Upload(Thumbnail& thumbnail);
     void Picture(ID2D1Bitmap* bitmap, const D2D1_RECT_F& rect, float radius, float zoom = 1, float opacity = 1,
                  D2D1_POINT_2F shift = {});
     void Shade(ID2D1LinearGradientBrush* brush, D2D1_POINT_2F from, D2D1_POINT_2F to, const D2D1_RECT_F& rect,
@@ -105,9 +112,18 @@ private:
     App& app_;
     HWND window_ = nullptr;
     Theme theme_{};
-    ComPtr<ID2D1Factory> d2d_;
+    ComPtr<ID2D1Factory1> d2d_;
     ComPtr<IDWriteFactory> dwrite_;
-    ComPtr<ID2D1HwndRenderTarget> target_;
+    // Draws into a DirectComposition surface. A swap chain would let game overlays draw their
+    // panels into the window.
+    ComPtr<ID2D1DeviceContext> target_;
+    ComPtr<IDCompositionDesktopDevice> composition_;
+    ComPtr<IDCompositionTarget> root_;
+    ComPtr<IDCompositionVisual2> visual_;
+    ComPtr<IDCompositionSurface> surface_;
+    SIZE surfaceSize_{};
+    int failures_ = 0;        // In a row. Stops trying after a few.
+    D2D1_POINT_2F origin_{};  // Where the window starts in the surface's texture.
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1LinearGradientBrush> accent_, shade_, shadeUp_;
     ComPtr<ID2D1RadialGradientBrush> spotlight_;
@@ -117,6 +133,8 @@ private:
     std::unique_ptr<ThumbnailLoader> loader_;
     std::map<std::wstring, Thumbnail> thumbnails_;  // No pixels: tried, but there is no picture.
     std::map<std::wstring, ComPtr<ID2D1Bitmap>> bitmaps_;
+    std::map<std::wstring, Thumbnail> large_;  // Only for the preview: the current and the previous one.
+    std::map<std::wstring, ComPtr<ID2D1Bitmap>> largeBitmaps_;
     std::map<std::wstring, Mood> moods_;
     std::vector<std::wstring> files_;
     unsigned scan_ = 0;  // Number of the newest scan; results of older ones are ignored.

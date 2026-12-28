@@ -18,6 +18,8 @@ Open the file and choose **Install**. That adds a Desktop and Start menu shortcu
 
 The video pauses when a maximized or fullscreen window covers it, when the PC is locked or asleep, when the display is off, and on a laptop running on battery (this one can be turned off). After a minute out of sight, its memory is freed too.
 
+To pause for an app that does not fill the screen, such as a game in a window, choose it in **Settings > Pause for apps**. The video pauses while that app has a window open that is not minimized.
+
 Videos loop without a gap. The window takes its colors from your wallpaper and works with a keyboard and screen readers.
 
 ## Power use
@@ -47,7 +49,6 @@ With the 4K video, the whole graphics card drew about 31 W in 0.3.0 and 22 W wit
 ## Not tested
 
 - More than one monitor, mixed scaling, and plugging monitors in or out
-- The NVIDIA overlay panel opened over the desktop (the wallpaper no longer uses a swap chain, which overlays draw into)
 - Running on battery, sleep, and the display turning off
 - A real Explorer restart, lock or graphics driver reset (only simulated)
 - AMD and Intel graphics cards
