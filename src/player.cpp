@@ -90,17 +90,21 @@ void VideoSystem::Stop() {
     started_ = false;
 }
 
+// DirectComposition allows drawing to only one surface at a time.
+std::mutex g_drawing;
+
 // Owns everything the playback thread uses.
 class Player::Renderer {
 public:
     std::wstring error;
     SIZE size{}, output{};
     double rate = 0;
-    ComPtr<IDXGISwapChain1> swapChain;
+    ComPtr<IDCompositionSurface> surface;
 
-    bool Open(ID3D11Device* device, IMFDXGIDeviceManager* manager, const std::wstring& file, SIZE screen,
-              bool ownCopy) {
+    bool Open(ID3D11Device* device, IMFDXGIDeviceManager* manager, IDCompositionDevice* composition,
+              const std::wstring& file, SIZE screen, bool ownCopy) {
         device_ = device;
+        composition_ = composition;
         device->GetImmediateContext(&context_);
         ComPtr<IMFAttributes> options;
         ComPtr<IMFMediaType> native, wanted;
@@ -151,25 +155,12 @@ public:
                     : (full ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
 
         error = L"The graphics driver could not show this video.";
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> adapter;
-        ComPtr<IDXGIFactory2> factory;
-        DXGI_SWAP_CHAIN_DESC1 desc{};
-        desc.Width = static_cast<UINT>(output.cx);
-        desc.Height = static_cast<UINT>(output.cy);
-        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        desc.SampleDesc.Count = 1;
-        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        desc.BufferCount = 2;
-        desc.Scaling = DXGI_SCALING_STRETCH;
-        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-        return Ok(device_.As(&dxgi), L"IDXGIDevice") && Ok(dxgi->GetAdapter(&adapter), L"GetAdapter") &&
-               Ok(adapter->GetParent(IID_PPV_ARGS(&factory)), L"IDXGIFactory2") &&
-               Ok(factory->CreateSwapChainForComposition(device, &desc, nullptr, &swapChain), L"CreateSwapChain");
+        return Ok(composition->CreateSurface(static_cast<UINT>(output.cx), static_cast<UINT>(output.cy),
+                                             DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_IGNORE, &surface),
+                  L"CreateSurface");
     }
 
-    // Decodes the next frame and draws it, ready to present. `time` is when it is due since
+    // Decodes the next frame, ready to present. `time` is when it is due since
     // the first frame, and keeps growing when the video starts over.
     bool Prepare(LONGLONG& time) {
         error = L"The file is damaged or is not H.264 video.";
@@ -187,7 +178,7 @@ public:
                 if (first_ < 0) first_ = at;
                 end_ = std::max(end_, at + length);
                 time = at - first_ + offset_;
-                return Draw(sample.Get());
+                return Select(sample.Get());
             }
             if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
                 if (first_ < 0) break;
@@ -203,13 +194,33 @@ public:
 
     bool Present() {
         error = L"The graphics driver could not show this video.";
-        return Ok(swapChain->Present(0, 0), L"Present");
+        ComPtr<ID3D11Texture2D> target;
+        ComPtr<ID3D11VideoProcessorOutputView> out;
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC desc{};
+        desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        D3D11_VIDEO_PROCESSOR_STREAM stream{};
+        stream.Enable = TRUE;
+        stream.pInputSurface = input_.Get();
+        POINT at{};
+        std::scoped_lock lock(g_drawing);
+        if (!Ok(surface->BeginDraw(nullptr, IID_PPV_ARGS(&target), &at), L"BeginDraw")) return false;
+        // The surface can be part of a larger texture.
+        const RECT area{at.x, at.y, at.x + output.cx, at.y + output.cy};
+        videoContext_->VideoProcessorSetOutputTargetRect(processor_.Get(), TRUE, &area);
+        videoContext_->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &area);
+        const bool drawn =
+            Ok(videoDevice_->CreateVideoProcessorOutputView(target.Get(), enumerator_.Get(), &desc, &out),
+               L"OutputView") &&
+            Ok(videoContext_->VideoProcessorBlt(processor_.Get(), out.Get(), 0, 1, &stream), L"VideoProcessorBlt");
+        out.Reset();
+        target.Reset();
+        return Ok(surface->EndDraw(), L"EndDraw") && drawn && Ok(composition_->Commit(), L"Showing a frame");
     }
 
 private:
     static constexpr DWORD kVideo = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 
-    // Sets up the conversion from the decoder's textures to the swap chain.
+    // Sets up the conversion from the decoder's textures to the surface.
     bool CreateProcessor(const D3D11_TEXTURE2D_DESC& input) {
         const D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                                                          {rateTop_, rateBottom_},
@@ -284,8 +295,9 @@ private:
         return whole;
     }
 
-    bool Draw(IMFSample* sample) {
-        ComPtr<ID3D11Texture2D> texture, target;
+    // Makes a decoded frame the one that Present draws.
+    bool Select(IMFSample* sample) {
+        ComPtr<ID3D11Texture2D> texture;
         UINT index = 0;
         if (!Texture(sample, texture, index)) return false;
         error = L"The graphics driver could not show this video.";
@@ -309,16 +321,9 @@ private:
             }
             view = views_.insert(views_.end(), std::move(next));
         }
-        ComPtr<ID3D11VideoProcessorOutputView> out;
-        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outDesc{};
-        outDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-        D3D11_VIDEO_PROCESSOR_STREAM stream{};
-        stream.Enable = TRUE;
-        stream.pInputSurface = view->view.Get();
-        return Ok(swapChain->GetBuffer(0, IID_PPV_ARGS(&target)), L"GetBuffer") &&
-               Ok(videoDevice_->CreateVideoProcessorOutputView(target.Get(), enumerator_.Get(), &outDesc, &out),
-                  L"OutputView") &&
-               Ok(videoContext_->VideoProcessorBlt(processor_.Get(), out.Get(), 0, 1, &stream), L"VideoProcessorBlt");
+        input_ = view->view;
+        sample_ = sample;
+        return true;
     }
 
     struct View {
@@ -328,6 +333,9 @@ private:
     };
 
     ComPtr<ID3D11Device> device_;
+    ComPtr<IDCompositionDevice> composition_;
+    ComPtr<ID3D11VideoProcessorInputView> input_;
+    ComPtr<IMFSample> sample_;  // Keeps the decoder from reusing the frame before it is drawn.
     ComPtr<ID3D11DeviceContext> context_;
     ComPtr<ID3D11VideoDevice> videoDevice_;
     ComPtr<ID3D11VideoContext1> videoContext_;
@@ -349,9 +357,10 @@ Player::Player(VideoSystem& system, std::wstring p, std::wstring s, SIZE box, WP
         Report(State::Failed, L"The file was moved or deleted.");
         return;
     }
-    thread_ = std::thread([this, device = system.device, manager = system.manager] {
+    thread_ = std::thread([this, device = system.device, manager = system.manager,
+                           composition = system.composition] {
         const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
-        Run(device.Get(), manager.Get());
+        Run(device.Get(), manager.Get(), composition.Get());
         if (com) CoUninitialize();
     });
 }
@@ -396,10 +405,11 @@ void Player::SetPlaying(bool playing) {
     SetEvent(wake_.get());
 }
 
-void Player::Run(ID3D11Device* device, IMFDXGIDeviceManager* manager) {
+void Player::Run(ID3D11Device* device, IMFDXGIDeviceManager* manager, IDCompositionDevice* composition) {
     Renderer renderer;
     LONGLONG due = 0;
-    if (!renderer.Open(device, manager, source, screen, source != path) || !renderer.Prepare(due) || !renderer.Present()) {
+    if (!renderer.Open(device, manager, composition, source, screen, source != path) || !renderer.Prepare(due) ||
+        !renderer.Present()) {
         Report(State::Failed, renderer.error);
         return;
     }
@@ -408,7 +418,7 @@ void Player::Run(ID3D11Device* device, IMFDXGIDeviceManager* manager) {
         shared_.size = renderer.size;
         shared_.output = renderer.output;
         shared_.rate = renderer.rate;
-        shared_.surface = renderer.swapChain;
+        shared_.surface = renderer.surface;
     }
     Report(State::Ready, {});
 
@@ -424,7 +434,7 @@ void Player::Run(ID3D11Device* device, IMFDXGIDeviceManager* manager) {
     };
     constexpr LONGLONG kTooLate = 2'000'000;  // 0.2 seconds
     LONGLONG start = 0;       // When the first frame would have been shown.
-    bool prepared = false;    // The next frame is drawn and waits for its time.
+    bool prepared = false;    // The next frame is decoded and waits for its time.
     bool running = false;
     for (;;) {
         bool wanted;

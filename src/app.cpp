@@ -831,7 +831,7 @@ void App::TrayMenu() {
     AppendMenuW(menu, MF_STRING | (active ? 0 : MF_GRAYED), kCmdRemove, L"Remove live wallpaper");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, check(StartsWithWindows()), kCmdStartup, L"Start with Windows");
-    AppendMenuW(menu, check(settings_.pauseOnBattery), kCmdBattery, L"Pause on battery");
+    if (HasBattery()) AppendMenuW(menu, check(settings_.pauseOnBattery), kCmdBattery, L"Pause on battery");
     AppendMenuW(menu, MF_STRING | (updateBusy_ ? MF_GRAYED : 0), kCmdUpdate, L"Check for updates");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdExit, L"Exit");

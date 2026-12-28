@@ -34,8 +34,9 @@ private:
 };
 
 // One looping video. Its thread sleeps until a frame is due, then the graphics card
-// decodes and scales the next one into a swap chain that DWM composes. Frames stay on
-// the graphics card, and nothing runs while it is paused.
+// scales the next one into a DirectComposition surface. Frames stay on the graphics card,
+// and nothing runs while it is paused. There is no swap chain on purpose: game overlays
+// hook those and would draw their panels into the wallpaper, underneath the icons.
 class Player {
 public:
     enum class State { Loading, Ready, Failed };
@@ -58,7 +59,7 @@ public:
     State state = State::Loading;
     std::wstring error;
     SIZE size{};         // Size of the video.
-    SIZE output{};       // Size of the swap chain.
+    SIZE output{};       // Size it is drawn at.
     double rate = 0;     // Frames per second.
     ComPtr<IUnknown> surface;
 
@@ -71,7 +72,7 @@ private:
         ComPtr<IUnknown> surface;
     };
     class Renderer;
-    void Run(ID3D11Device* device, IMFDXGIDeviceManager* manager);
+    void Run(ID3D11Device* device, IMFDXGIDeviceManager* manager, IDCompositionDevice* composition);
     void Report(State state, std::wstring error);
 
     const HWND controller_;

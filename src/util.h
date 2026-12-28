@@ -23,6 +23,13 @@ inline std::wstring FileName(const std::wstring& path) {
     return slash == std::wstring::npos ? path : path.substr(slash + 1);
 }
 
+// Whether battery settings make sense on this PC.
+inline bool HasBattery() {
+    SYSTEM_POWER_STATUS power{};
+    // 128: no battery. 255: unknown.
+    return GetSystemPowerStatus(&power) && !(power.BatteryFlag & 128);
+}
+
 std::wstring Widen(const std::string& utf8);
 std::string Narrow(const std::wstring& text);
 std::wstring ExePath();

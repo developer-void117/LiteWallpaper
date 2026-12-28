@@ -20,49 +20,44 @@ def box(x, y, half, radius):
     return math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - radius
 
 
-def panel(x, y, cx, cy, w, h, radius):
-    """Signed distance to a rounded rectangle; w and h are half sizes."""
-    dx, dy = abs(x - cx) - w + radius, abs(y - cy) - h + radius
-    return math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - radius
+def hill(u, base, waves):
+    return base + sum(h * math.sin(u * rate + phase) for h, rate, phase in waves)
 
 
-def scene(u, v):
-    """The wallpaper on the screen: a low sun over drifting hills. u, v run 0 to 1."""
-    c = mix((74, 70, 214), (255, 122, 150), v * 1.45)
-    c = mix(c, (255, 196, 120), (v - .45) * 1.5)
-    sun = math.hypot((u - .64) * 1.5, v - .42)
-    c = mix(c, (255, 226, 170), .6 * math.exp(-max(sun - .16, 0) * 9))
-    if sun < .17:
-        c = (255, 246, 220)
-    for level, height, rate, phase, color in ((.62, .09, 6.2, .3, (150, 66, 196)), (.75, .08, 7.4, 2.6, (92, 44, 168)),
-                                              (.90, .06, 5.4, 4.9, (48, 28, 116))):
-        if v > level + height * math.sin(u * rate + phase):
-            c = color
-    return c
+# Back to front: resting height, waves, crest color, foot color.
+LAYERS = (
+    (.60, ((.055, 5.2, .5), (.018, 11, 1.2)), (255, 140, 122), (226, 76, 130)),
+    (.71, ((.065, 4.6, 2.9), (.015, 9, .4)), (214, 66, 142), (132, 40, 150)),
+    (.84, ((.060, 4.9, 5.0), (.012, 10, 2.0)), (112, 44, 168), (44, 22, 104)),
+)
 
 
 def pixel(x, y, small):
-    if box(x, y, .48, .22) > 0:
+    """A sunset over flowing hills, filling the whole icon like a wallpaper fills a screen."""
+    edge = box(x, y, .48, .225)
+    if edge > 0:
         return None
-    c = mix((46, 50, 92), (18, 18, 40), y * 1.1)
-    if small:  # The screen fills more of the icon, without a stand detail that would blur.
-        cy, w, h, frame, radius = .45, .37, .27, .055, .07
-        foot = panel(x, y, .5, .82, .17, .035, .03)
-    else:
-        cy, w, h, frame, radius = .44, .355, .255, .028, .055
-        foot = panel(x, y, .5, .805, .15, .02, .02)
-        glow = panel(x, y, .5, cy, w, h, radius)
-        c = mix(c, (190, 110, 255), .55 * math.exp(-max(glow, 0) * 13))
-        if abs(x - .5) < .05 and cy + h <= y <= .80:
-            c = (176, 180, 214)
-        rim = box(x, y, .48, .22)
-        c = mix(c, (255, 255, 255), .2 * max(0, 1 + rim / .014) * (1 - y))
-    if foot <= 0:
-        c = (228, 230, 248)
-    if panel(x, y, .5, cy, w, h, radius) <= 0:
-        c = (240, 241, 252)
-    if panel(x, y, .5, cy, w - frame, h - frame, max(radius - frame, .02)) <= 0:
-        c = scene((x - .5 + w - frame) / (2 * (w - frame)), (y - cy + h - frame) / (2 * (h - frame)))
+    c = mix((58, 44, 150), (240, 98, 146), y * 1.75)
+    c = mix(c, (255, 190, 120), (y - .34) * 3)
+    sx, sy, sr = (.60, .40, .19) if small else (.61, .39, .165)
+    away = math.hypot(x - sx, y - sy) - sr
+    if not small:
+        c = mix(c, (255, 214, 160), .30 * math.exp(-max(away, 0) * 7))
+        for ring, strength in ((.075, .16), (.155, .10)):  # Soft rings, as if the light moves.
+            if away < ring:
+                c = mix(c, (255, 226, 186), strength)
+    if away < 0:
+        c = mix((255, 252, 232), (255, 206, 118), (y - sy + sr) / (2 * sr))
+    for base, waves, crest, foot in LAYERS:
+        depth = y - hill(x, base, waves)
+        if depth > 0:
+            c = mix(crest, foot, depth / .20)
+            if not small:
+                c = mix(c, (255, 232, 214), .55 * math.exp(-depth * 95) * (1 - .5 * abs(x - sx)))
+        elif not small:
+            c = mix(c, (60, 16, 90), .22 * math.exp(depth * 38))  # Shadow on what is behind.
+    if not small:
+        c = mix(c, (255, 255, 255), .38 * max(0, 1 + edge / .012) * max(0, 1 - y * 1.3))
     return c
 
 

@@ -485,8 +485,10 @@ void MainWindow::LayOutSettings() {
     };
     row(kIconPower, L"Start with Windows", L"Bring your wallpaper back when you sign in",
         {{Action::Startup, Look::Toggle, {}, L"", L"", 0, StartsWithWindows()}});
-    row(kIconBattery, L"Pause on battery", L"Stop the video while your PC is unplugged",
-        {{Action::Battery, Look::Toggle, {}, L"", L"", 0, app_.Config().pauseOnBattery}});
+    if (HasBattery()) {
+        row(kIconBattery, L"Pause on battery", L"Stop the video while your laptop is unplugged",
+            {{Action::Battery, Look::Toggle, {}, L"", L"", 0, app_.Config().pauseOnBattery}});
+    }
     row(kIconKeyboard, L"Pause shortcut",
         app_.ShortcutTaken() ? L"Another app already uses Ctrl + Alt + P"
                              : L"Press Ctrl + Alt + P anywhere to pause or resume",
