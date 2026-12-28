@@ -60,4 +60,4 @@ With the 4K video, the whole graphics card drew about 31 W in 0.3.0 and 22 W wit
 
 Needs Visual Studio 2022 Build Tools with the C++ x64 tools, a Windows 11 SDK and CMake. Run `build.cmd`, which creates `build\Livescape.exe`. Options: `--portable` skips the install question, `--background` starts without the window, `--exit` closes a running copy.
 
-Settings, thumbnails (up to 20 MB), the smaller copies and a small log are in `%LOCALAPPDATA%\Livescape`. `python tools/make_icon.py` redraws the icon.
+Settings, thumbnails (up to 20 MB), the smaller copies and a small log are in `%LOCALAPPDATA%\Livescape`. `node tools/make_icon.mjs` redraws the icon.

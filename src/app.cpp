@@ -582,7 +582,7 @@ std::wstring App::Status() const {
     if (locked_ || displayOff_ || asleep_) return L"Paused while you are away";
     if (onBattery_ && settings_.pauseOnBattery) return L"Paused to save battery";
     if (!pausedFor_.empty()) return L"Paused while " + AppTitle(pausedFor_) + L" is open";
-    if (OutOfSight()) return L"Paused while a window covers the desktop";
+    if (OutOfSight()) return L"Paused while covered";
     if (players_.empty()) return L"Loading\u2026";
     if (optimizer_) return L"Optimizing " + std::to_wstring(optimizer_->Percent()) + L"%";
     return L"Playing";

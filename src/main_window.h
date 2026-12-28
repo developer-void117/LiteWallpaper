@@ -78,6 +78,11 @@ private:
     float ButtonWidth(const Control& control) const;
     void AddRight(float right, float y, std::vector<Control> items);
     float AddRow(float y, const wchar_t* icon, std::wstring title, std::wstring detail, std::vector<Control> items);
+    float StartupRow(float y);
+    float AppsRow(float y);
+    float PowerRow(float y);
+    void PaintRows();
+    D2D1_COLOR_F StatusColor() const;
     void DrawScrollbar();
     float NoticeHeight() const;
     D2D1_RECT_F NoticeBar() const;
@@ -165,6 +170,9 @@ private:
     std::vector<Control> controls_;
     std::vector<Row> rows_;
     bool narrow_ = false;          // The sidebar shows only icons.
+    bool wide_ = false;            // The wallpapers are in a panel beside the preview.
+    D2D1_RECT_F panel_{};
+    D2D1_RECT_F cards_{};          // Heading, buttons and cards.
     float side_ = 0;               // Its width.
     float left_ = 0, right_ = 0;   // Edges of the page, centred in a wide window.
     float chipLimit_ = 0;          // Where the labels on the preview have to end.

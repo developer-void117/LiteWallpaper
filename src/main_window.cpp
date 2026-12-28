@@ -36,6 +36,9 @@ constexpr float kSidebarNarrow = 64;  // Only icons.
 constexpr float kNarrow = 820;        // Windows below this width use it.
 constexpr float kColumn = 1320;       // Widest the page gets. Beyond this it is centred.
 constexpr float kSettingsColumn = 1000;
+constexpr float kWide = 1560;         // From this width on, the wallpapers are in a panel beside the preview.
+constexpr float kWideHeight = 760;
+constexpr float kWideColumn = 2000;
 constexpr float kRoomyWidth = 1880;   // From this size on, everything is drawn larger instead.
 constexpr float kRoomyHeight = 1000;
 constexpr float kButton = 36;
@@ -427,9 +430,13 @@ void MainWindow::LayOut() {
     rows_.clear();
     const D2D1_SIZE_F size = Size();
     narrow_ = size.width < kNarrow;
+    wide_ = page_ == Page::Wallpapers && size.width >= kWide && size.height >= kWideHeight &&
+            size.width >= size.height * 1.4f;
     side_ = narrow_ ? kSidebarNarrow : kSidebar;
     const float pad = narrow_ ? 16.0f : 24.0f, area = size.width - side_ - 2 * pad;
-    const float column = std::min(area, page_ == Page::Settings ? kSettingsColumn : kColumn);
+    const float column = std::min(area, page_ == Page::Settings ? kSettingsColumn
+                                              : wide_                   ? kWideColumn
+                                                                        : kColumn);
     left_ = side_ + pad + (area - column) / 2;
     right_ = left_ + column;
 
@@ -461,7 +468,6 @@ void MainWindow::LayOut() {
 
 void MainWindow::LayOutWallpapers() {
     const D2D1_SIZE_F size = Size();
-    const float left = left_, right = right_;
     const std::wstring current = Current();
 
     // Cards: videos in use from elsewhere first, then the folder.
@@ -476,30 +482,64 @@ void MainWindow::LayOutWallpapers() {
     }
     std::copy_if(files_.begin(), files_.end(), std::back_inserter(all),
                  [&](const std::wstring& file) { return !app_.IsHidden(file); });
-    const float area = right - left;
     const float notice = app_.Notice().empty() ? 0 : NoticeHeight() + 16;
-    const float cardMin = std::min(kCardMin, (area - kCardGap) / 2);
     const int count = static_cast<int>(all.size());
-    const int most = std::max(1, static_cast<int>((area + kCardGap) / (cardMin + kCardGap)));
-    const auto widthFor = [&](int n) { return (area - kCardGap * (n - 1)) / n; };
-    const auto rowsFor = [&](int n) { return (count + n - 1) / n; };
-    // What is left for the preview once every row of cards is shown.
-    const auto roomFor = [&](int n) {
-        const int r = std::max(1, rowsFor(n));
-        return size.height - 16 - (18 + kButton + 4 + 12 + r * (widthFor(n) * 5 / 8 + kCardGap) + 4);
-    };
-    const float whole = std::max(180.0f, area * 9 / 16);  // Shows a normal video without cropping.
-    // The largest cards that fit below the whole preview, or else as many as possible in a row.
-    int columns = 1;
-    while (columns < most && (widthFor(columns) > kCardMax || roomFor(columns) < whole)) ++columns;
-    const float cardWidth = widthFor(columns);
+    int columns = 2, rows = 0;
+    float cardWidth = 0;
+    if (wide_) {
+        const float panel = std::clamp((right_ - left_) * 0.28f, 456.0f, 560.0f);
+        const float edge = right_ - panel - 24, whole = (edge - left_) * 9 / 16;
+        // As many quick settings as fit below the whole preview.
+        const auto below = [](int n) { return n ? 50 + n * kRow - 8 : 0; };
+        const float room = size.height - 32 - notice;
+        int quick = 3;
+        while (quick > 0 && whole + below(quick) > room) --quick;
+        const float height = std::min(whole, room);
+        // In the middle. A notice moves the page up only as far as it has to.
+        const float spare = std::max(0.0f, room - height - below(quick));
+        const float top = 16 + std::min((spare + notice) / 2, spare);
+        hero_ = {left_, top, edge, top + height};
+        float bottom = hero_.bottom;
+        if (quick > 0) {
+            const float right = std::exchange(right_, edge);  // Rows are as wide as the page.
+            bottom = PowerRow(hero_.bottom + 50);
+            if (quick > 1) bottom = AppsRow(bottom);
+            if (quick > 2) bottom = StartupRow(bottom);
+            right_ = right;
+            bottom -= 8;
+        }
+        panel_ = {edge + 24, top, right_, bottom};
+        cards_ = {panel_.left + 16, panel_.top + 16, panel_.right - 16, panel_.bottom};
+        grid_ = {panel_.left, cards_.top + kButton + 4, panel_.right, panel_.bottom - 6};
+        cardWidth = (cards_.right - cards_.left - kCardGap) / 2;
+        rows = count / columns + 1;  // With the tile for adding one.
+    } else {
+        const float area = right_ - left_;
+        const float cardMin = std::min(kCardMin, (area - kCardGap) / 2);
+        const int most = std::max(1, static_cast<int>((area + kCardGap) / (cardMin + kCardGap)));
+        const auto widthFor = [&](int n) { return (area - kCardGap * (n - 1)) / n; };
+        const auto rowsFor = [&](int n) { return (count + n - 1) / n; };
+        // What is left for the preview once every row of cards is shown.
+        const auto roomFor = [&](int n) {
+            const int r = std::max(1, rowsFor(n));
+            return size.height - 16 - (18 + kButton + 4 + 12 + r * (widthFor(n) * 5 / 8 + kCardGap) + 4);
+        };
+        const float whole = std::max(180.0f, area * 9 / 16);  // Shows a normal video without cropping.
+        // The largest cards that fit below the whole preview, or else as many as possible in a row.
+        columns = 1;
+        while (columns < most && (widthFor(columns) > kCardMax || roomFor(columns) < whole)) ++columns;
+        cardWidth = widthFor(columns);
+        rows = rowsFor(columns);
+        const float least = std::min(whole, std::clamp(size.height * 0.42f, 180.0f, kHeroMin));
+        const float height = std::max(least, std::min(whole, rows <= 1 || roomFor(columns) >= whole
+                                                                 ? roomFor(columns) - notice
+                                                                 : std::clamp(size.height * 0.48f, least, kHeroMax)));
+        hero_ = {left_, 16, right_, 16 + height};
+        cards_ = {left_, hero_.bottom + 18, right_, size.height};
+        grid_ = {side_, cards_.top + kButton + 4, size.width, size.height - notice};
+    }
     const float cardHeight = cardWidth * 5 / 8;
-    const int rows = rowsFor(columns);
-    const float least = std::min(whole, std::clamp(size.height * 0.42f, 180.0f, kHeroMin));
-    const float height = std::max(least, std::min(whole, rows <= 1 || roomFor(columns) >= whole
-                                                             ? roomFor(columns) - notice
-                                                             : std::clamp(size.height * 0.48f, least, kHeroMax)));
-    hero_ = {left, 16, right, 16 + height};
+    const float left = hero_.left, right = hero_.right, area = right - left;
     if (app_.HasWallpaper()) {
         Control pause{Action::Pause, Look::Glass, {}, app_.UserPaused() ? L"Resume" : L"Pause",
                       app_.UserPaused() ? kIconPlay : kIconPause};
@@ -541,19 +581,16 @@ void MainWindow::LayOutWallpapers() {
         AddRight(right - 24, hero_.top + (below ? 58 : 20), std::move(targets));
     }
 
-    const float bar = hero_.bottom + 18;
     const bool noFolder = app_.Config().folder.empty();
-    AddRight(right, bar, {{noFolder ? Action::ChangeFolder : Action::OpenFolder, Look::Button, {},
-                           noFolder ? L"Select folder" : L"Open folder", kIconFolder},
-                          {Action::Choose, Look::Primary, {}, L"Select wallpaper", kIconAdd}});
-    grid_ = {side_, bar + kButton + 4, size.width, size.height};
-    grid_.bottom -= notice;
+    AddRight(cards_.right, cards_.top, {{noFolder ? Action::ChangeFolder : Action::OpenFolder, Look::Button, {},
+                                         noFolder ? L"Select folder" : L"Open folder", kIconFolder},
+                                        {Action::Choose, Look::Primary, {}, L"Select wallpaper", kIconAdd}});
 
     contentHeight_ = rows * (cardHeight + kCardGap) + 12;
     scroll_ = std::clamp(scroll_, 0.0f, std::max(0.0f, contentHeight_ - (grid_.bottom - grid_.top)));
     bool missing = false;
     for (size_t i = 0; i < all.size(); ++i) {
-        const float x = left + static_cast<int>(i % columns) * (cardWidth + kCardGap);
+        const float x = cards_.left + static_cast<int>(i % columns) * (cardWidth + kCardGap);
         const float y = grid_.top + 12 + static_cast<int>(i / columns) * (cardHeight + kCardGap) - scroll_;
         Add({Action::Card, Look::Card, {x, y, x + cardWidth, y + cardHeight}, all[i], L"", i, app_.IsActive(all[i])});
         if (!app_.IsActive(all[i]) && !app_.Config().folder.empty()) {
@@ -562,8 +599,9 @@ void MainWindow::LayOutWallpapers() {
         }
         missing |= !thumbnails_.contains(all[i]);
     }
-    if (const int last = static_cast<int>(all.size()) % columns; last != 0) {  // Fills the row.
-        const float x = left + last * (cardWidth + kCardGap), y = grid_.top + 12 + (rows - 1) * (cardHeight + kCardGap) - scroll_;
+    if (const int last = static_cast<int>(all.size()) % columns; last != 0 || (wide_ && count > 0)) {  // Fills the row.
+        const float x = cards_.left + last * (cardWidth + kCardGap);
+        const float y = grid_.top + 12 + (rows - 1) * (cardHeight + kCardGap) - scroll_;
         Add({Action::Choose, Look::Tile, {x, y, x + cardWidth, y + cardHeight}, L"Add a wallpaper", kIconAdd, 1});
     }
     // Loaded once per wallpaper. Asked for again as long as nothing has come back.
@@ -583,27 +621,21 @@ void MainWindow::LayOutWallpapers() {
     }
 }
 
-void MainWindow::LayOutSettings() {
-    const size_t first = controls_.size();
-    float y = 80 - scroll_;
-    const auto row = [&](const wchar_t* icon, const wchar_t* title, std::wstring detail, std::vector<Control> items) {
-        y = AddRow(y, icon, title, std::move(detail), std::move(items));
-    };
-    row(kIconPower, L"Start with Windows", L"Bring your wallpaper back when you sign in",
-        {{Action::Startup, Look::Toggle, {}, L"", L"", 0, StartsWithWindows()}});
-    if (HasBattery()) {
-        row(kIconBattery, L"Pause on battery", L"Stop the video while your laptop is unplugged",
-            {{Action::Battery, Look::Toggle, {}, L"", L"", 0, app_.Config().pauseOnBattery}});
-    }
-    row(kIconKeyboard, L"Pause shortcut",
-        app_.ShortcutTaken() ? L"Another app already uses Ctrl + Alt + P"
-                             : L"Press Ctrl + Alt + P anywhere to pause or resume",
-        {{Action::Shortcut, Look::Toggle, {}, L"", L"", 0, app_.Config().shortcut}});
+// These three are also below the preview in a wide window.
+float MainWindow::StartupRow(float y) {
+    return AddRow(y, kIconPower, L"Start with Windows", L"Bring your wallpaper back when you sign in",
+                  {{Action::Startup, Look::Toggle, {}, L"", L"", 0, StartsWithWindows()}});
+}
+
+float MainWindow::AppsRow(float y) {
     std::wstring apps;
     for (const std::wstring& exe : app_.Config().pauseApps) apps += (apps.empty() ? L"" : L", ") + AppTitle(exe);
-    row(kIconApps, L"Pause for apps",
+    return AddRow(y, kIconApps, L"Pause for apps",
         apps.empty() ? L"Pause while an app you choose is open, even in a small window" : L"Pauses while open: " + apps,
         {{Action::PauseApps, Look::Button, {}, L"Choose apps"}});
+}
+
+float MainWindow::PowerRow(float y) {
     const wchar_t* powerNames[] = {L"Original", L"Balanced", L"Lowest"};
     const wchar_t* powerDetails[] = {L"Plays the video as it is. Uses the most power.",
                                      L"Fits the video to your monitor. Looks the same, uses less.",
@@ -613,7 +645,26 @@ void MainWindow::LayOutSettings() {
         powers.push_back({Action::Power, Look::Segment, {}, powerNames[i], L"", i,
                           static_cast<size_t>(app_.Config().power) == i});
     }
-    row(kIconSpeed, L"Power use", powerDetails[static_cast<size_t>(app_.Config().power)], std::move(powers));
+    return AddRow(y, kIconSpeed, L"Power use", powerDetails[static_cast<size_t>(app_.Config().power)], std::move(powers));
+}
+
+void MainWindow::LayOutSettings() {
+    const size_t first = controls_.size();
+    float y = 80 - scroll_;
+    const auto row = [&](const wchar_t* icon, const wchar_t* title, std::wstring detail, std::vector<Control> items) {
+        y = AddRow(y, icon, title, std::move(detail), std::move(items));
+    };
+    y = StartupRow(y);
+    if (HasBattery()) {
+        row(kIconBattery, L"Pause on battery", L"Stop the video while your laptop is unplugged",
+            {{Action::Battery, Look::Toggle, {}, L"", L"", 0, app_.Config().pauseOnBattery}});
+    }
+    row(kIconKeyboard, L"Pause shortcut",
+        app_.ShortcutTaken() ? L"Another app already uses Ctrl + Alt + P"
+                             : L"Press Ctrl + Alt + P anywhere to pause or resume",
+        {{Action::Shortcut, Look::Toggle, {}, L"", L"", 0, app_.Config().shortcut}});
+    y = AppsRow(y);
+    y = PowerRow(y);
     if (app_.Config().folder.empty()) {
         row(kIconFolder, L"Wallpaper folder", L"No folder selected",
             {{Action::ChangeFolder, Look::Button, {}, L"Select folder"}});
@@ -1202,14 +1253,19 @@ void MainWindow::PaintHero() {
              {left, middle + 6, right, middle + 30}, Rgb(0xE3E5EE));
         return;
     }
-    // The dot is green while the video plays.
-    const D2D1_COLOR_F dot = app_.Playing() ? Rgb(0x5BE49B) : Rgb(0xFFC66B);
+    const D2D1_COLOR_F dot = StatusColor();
     const float next = Chip(hero_.left + 20, hero_.top + 20, app_.Status(), &dot);
     if (const Player* player = app_.Showing(shown_)) {
         const std::wstring video = std::to_wstring(player->output.cx) + L" \u00D7 " + std::to_wstring(player->output.cy) +
                                    L"  \u00B7  " + std::to_wstring(std::lround(player->rate)) + L" fps";
         if (next + kGap + Measure(video, small_.Get()) + 28 <= chipLimit_) Chip(next + kGap, hero_.top + 20, video);
     }
+}
+
+// Green while the video plays. Pausing is normal, so only loading and the like stand out.
+D2D1_COLOR_F MainWindow::StatusColor() const {
+    if (app_.Playing()) return Rgb(0x5BE49B);
+    return app_.Status().starts_with(L"Paused") ? Rgb(0xB4BACB) : Rgb(0xFFC66B);
 }
 
 // A small label on the preview. Returns its right edge.
@@ -1230,14 +1286,22 @@ void MainWindow::PaintWallpapers() {
     PaintHero();
     DrawSlider(Action::Fit);
     DrawSlider(Action::Target);
-    const float left = left_, right = right_;
+    if (!rows_.empty()) {
+        Text(L"Quick settings", heading_.Get(), {hero_.left, hero_.bottom + 18, hero_.right, hero_.bottom + 40}, theme_.text);
+        PaintRows();
+    }
+    if (wide_) {
+        Fill(panel_, 18, theme_.sidebar);
+        Outline(panel_, 18, theme_.border, 1);
+    }
+    const float left = cards_.left, right = cards_.right;
     size_t count = 0;
     float limit = right;
     for (const Control& c : controls_) {
         count += c.look == Look::Card;
         if (c.action == Action::OpenFolder || c.action == Action::ChangeFolder) limit = c.rect.left - 16;
     }
-    const float bar = hero_.bottom + 18;
+    const float bar = cards_.top;
     Text(L"My wallpapers", heading_.Get(), {left, bar, limit, bar + 18}, theme_.text);
     Text(count == 1 ? L"1 wallpaper" : std::to_wstring(count) + L" wallpapers", small_.Get(),
          {left, bar + 19, limit, bar + 36}, theme_.muted);
@@ -1267,14 +1331,12 @@ void MainWindow::DrawScrollbar() {
     if (contentHeight_ > view) {
         const float thumb = std::max(32.0f, view * view / contentHeight_);
         const float top = grid_.top + (view - thumb) * scroll_ / (contentHeight_ - view);
-        const float edge = Size().width;
+        const float edge = grid_.right;
         Fill({edge - 11, top, edge - 6, top + thumb}, 2.5f, theme_.muted);
     }
 }
 
-void MainWindow::PaintSettings() {
-    Text(L"Settings", title_.Get(), {left_, 20, right_, 60}, theme_.text);
-    target_->PushAxisAlignedClip(grid_, D2D1_ANTIALIAS_MODE_ALIASED);
+void MainWindow::PaintRows() {
     for (size_t i = 0; i < rows_.size(); ++i) {
         const Row& row = rows_[i];
         const bool hot = hotRow_ == static_cast<int>(i);
@@ -1282,7 +1344,8 @@ void MainWindow::PaintSettings() {
         Outline(row.rect, 14, hot ? Fade(theme_.accent, 0.45f) : theme_.border, 1);
         float limit = row.rect.right - 16;
         for (const Control& c : controls_) {
-            if (c.rect.top > row.rect.top && c.rect.bottom < row.textBottom && c.rect.left > row.rect.left) {
+            if (c.rect.top > row.rect.top && c.rect.bottom < row.textBottom && c.rect.left > row.rect.left &&
+                c.rect.right < row.rect.right) {
                 limit = std::min(limit, c.rect.left - 16);
             }
         }
@@ -1299,6 +1362,12 @@ void MainWindow::PaintSettings() {
         }
     }
     DrawSlider(Action::Power);
+}
+
+void MainWindow::PaintSettings() {
+    Text(L"Settings", title_.Get(), {left_, 20, right_, 60}, theme_.text);
+    target_->PushAxisAlignedClip(grid_, D2D1_ANTIALIAS_MODE_ALIASED);
+    PaintRows();
     for (size_t i = 0; i < controls_.size(); ++i) {
         if (Scrolls(controls_[i])) DrawControl(i);
     }
@@ -1315,7 +1384,7 @@ void MainWindow::PaintNowPlaying() {
     Shadow(picture, 12, 0.30f * t);
     Picture(bitmap, picture, 12, 1, t);
     Outline(picture, 12, D2D1::ColorF(0xFFFFFF, 0.18f * t), 1);
-    brush_->SetColor(Fade(app_.Playing() ? Rgb(0x5BE49B) : Rgb(0xFFC66B), t));
+    brush_->SetColor(Fade(StatusColor(), t));
     target_->FillEllipse({{24, bottom - 18}, 4, 4}, brush_.Get());
     Text(app_.Status(), small_.Get(), {36, bottom - 28, kSidebar - 12, bottom - 8}, Fade(theme_.muted, t));
 }
@@ -1436,7 +1505,8 @@ std::vector<AccessibleItem> MainWindow::AccessibleItems() const {
                     : c.look == Look::Corner ? L"Remove " + FileName(c.text) + L" from the list"
                                              : c.text;
         for (const Row& row : rows_) {
-            if (c.rect.top > row.rect.top && c.rect.bottom < row.rect.bottom && c.rect.left > row.rect.left) {
+            if (c.rect.top > row.rect.top && c.rect.bottom < row.rect.bottom && c.rect.left > row.rect.left &&
+                c.rect.right < row.rect.right) {
                 item.name = row.title + (c.text.empty() ? L"" : L": " + c.text) + L". " + row.detail;
             }
         }
@@ -1485,6 +1555,7 @@ void MainWindow::Invoke(size_t index) {
         case Action::ShowSettings:
             page_ = c.action == Action::ShowSettings ? Page::Settings : Page::Wallpapers;
             scroll_ = 0;
+            hotRow_ = -1;
             enter_ = motion_ ? 0.0f : 1.0f;
             if (page_ == Page::Settings) {
                 usage_.clear();
@@ -1590,8 +1661,9 @@ LRESULT MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             const float scale = 96.0f / Dpi();
             cursor_ = {GET_X_LPARAM(lParam) * scale, GET_Y_LPARAM(lParam) * scale};
             int row = -1;
-            for (size_t i = 0; page_ == Page::Settings && i < rows_.size(); ++i) {
-                if (Contains(grid_, cursor_.x, cursor_.y) && Contains(rows_[i].rect, cursor_.x, cursor_.y)) row = static_cast<int>(i);
+            for (size_t i = 0; i < rows_.size(); ++i) {
+                if ((page_ == Page::Wallpapers || Contains(grid_, cursor_.x, cursor_.y)) &&
+                    Contains(rows_[i].rect, cursor_.x, cursor_.y)) row = static_cast<int>(i);
             }
             if (row != hotRow_) {
                 hotRow_ = row;
