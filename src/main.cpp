@@ -199,6 +199,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return 0;
     }
 
+    // Never cover the desktop unless the user asked for something to be shown on it.
+    if (!HasArgument(L"--test-color")) {
+        Log(L"No wallpaper chosen; leaving the desktop alone");
+        MessageBoxW(nullptr,
+                    L"No video is selected, so your desktop was left as it is.\n\n"
+                    L"This early version cannot play videos yet.",
+                    L"LiteWallpaper", MB_OK | MB_ICONINFORMATION);
+        return 0;
+    }
+
     HANDLE mutex = CreateMutexW(nullptr, TRUE, kMutexName);
     if (!mutex) return 1;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
